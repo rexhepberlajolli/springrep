@@ -136,7 +136,7 @@ impl Ctx {
     }
 
     /// [`Ctx::poll`] for what is `work` times as much.
-    pub(crate) fn spend(&self, work: u64) -> Result<()> {
+    pub fn spend(&self, work: u64) -> Result<()> {
         if let Some(run) = &self.run
             && run.limit > 0
             && run.spent.fetch_add(work, Ordering::Relaxed) + work > run.limit

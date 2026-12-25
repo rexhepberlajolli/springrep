@@ -576,26 +576,55 @@ fn areas_canceled_at_any_poll_are_canceled_or_the_plain_areas() {
     canceled_anywhere("areas", |ctx| super::profile::areas(ctx, &curves));
 }
 
-#[test]
-fn an_extrusion_stops_at_any_poll_and_at_its_limit_of_work() {
+/// A wavy outline all of one closed spline.
+fn wavy() -> Profile {
     let points: Vec<_> = (0..12)
         .map(|k| {
             let a = f64::from(k) * std::f64::consts::TAU / 12.0;
             Vec2::new((8.0 + f64::from(k % 2)) * a.cos(), 9.0 * a.sin())
         })
         .collect();
-    let round = PointsInterp::PeriodicSpline;
-    let hole = Profile::circle(Vec2::ZERO, 4.0).loops.remove(0);
-    let profile = Profile::points(&points, round, "c").unwrap();
-    let profile = profile.with_holes([hole]);
-    let run = |ctx: &Ctx| super::sweep::extrude(ctx, &profile, &Frame::WORLD, 5.0, "e");
-    canceled_anywhere("extrude", run);
+    Profile::points(&points, PointsInterp::PeriodicSpline, "c").unwrap()
+}
+
+/// How much work `run` takes. It has to stop with any less.
+fn work_of<T: Debug + PartialEq>(run: impl Fn(&Ctx) -> Result<T>) -> u64 {
     let free = Ctx::with_limit(u64::MAX);
     assert!(run(&free).is_ok());
     let enough = Ctx::with_limit(free.spent());
     assert!(run(&enough).is_ok());
-    let short = Ctx::with_limit(free.spent() - 1);
-    assert_eq!(run(&short).err(), Some(Error::Canceled));
+    for less in [free.spent() - 1, free.spent() / 2] {
+        let short = Ctx::with_limit(less);
+        assert_eq!(run(&short).err(), Some(Error::Canceled));
+    }
+    free.spent()
+}
+
+#[test]
+fn an_extrusion_stops_at_any_poll_and_at_its_limit_of_work() {
+    let hole = Profile::circle(Vec2::ZERO, 4.0).loops.remove(0);
+    let profile = wavy().with_holes([hole]);
+    let run = |ctx: &Ctx| super::sweep::extrude(ctx, &profile, &Frame::WORLD, 5.0, "e");
+    canceled_anywhere("extrude", run);
+    work_of(run);
+}
+
+#[test]
+fn a_blend_stops_at_its_limit_of_work_and_counts_more_for_what_takes_longer() {
+    let block = primitive::block(&at(0.0, 0.0, 0.0), Vec3::new(10.0, 8.0, 6.0), "b").unwrap();
+    let wavy = crate::sweep::extrude(&wavy(), &Frame::WORLD, 5.0, "e").unwrap();
+    let round = |ctx: &Ctx, body: &Brep, count: usize| {
+        let edges: Vec<_> = body.edge_ids().take(count).collect();
+        super::blend::fillet_edges(ctx, body, &edges, 0.5, "f")
+    };
+    let rounded = |body: &Brep, count: usize| work_of(|ctx| round(ctx, body, count));
+    let (one, all) = (rounded(&block, 1), rounded(&block, 12));
+    assert!(all > 3 * one, "{one}, {all}");
+    // The ball is rolled along this edge, which takes hundreds of times as long.
+    let rim = rounded(&wavy, 1);
+    assert!(rim > 1000 * one, "{one}, {rim}");
+    // Wherever it is stopped, it is that and not a way that did not work out.
+    canceled_anywhere("rolled", |ctx| round(ctx, &wavy, 1));
 }
 
 #[test]

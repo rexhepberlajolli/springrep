@@ -1964,6 +1964,8 @@ fn blend_settled(
     spines: &[Spine],
     balls: bool,
 ) -> Result<Brep> {
+    // What every way below does with each picked edge goes past the whole body.
+    ctx.spend((body.coedge_ids().count() * (4 + picked.len()) / 4) as u64)?;
     // A fillet's edge that runs out to the end of an earlier fillet's round, across the sharp
     // edge between their walls, crosses that round past the corner as it would had the two
     // been asked for together ([`Earlier`]): the piece stops on the earlier one's wall, where

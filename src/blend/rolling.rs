@@ -783,6 +783,7 @@ enum Place {
 
 /// The chain and the ball.
 struct Roll<'a> {
+    ctx: &'a Ctx,
     body: &'a Brep,
     /// Two sections in one span found by fitting to touch different faces,
     /// in the raw parameter used to scan for crossings before fitting.
@@ -2452,6 +2453,8 @@ impl Roll<'_> {
     /// where there is none or Newton does not settle from it: a neighbouring section's centre lies
     /// far off where a large ball rolls round a tight bend.
     fn section_at(&self, at: Place, guess: Option<Guess>) -> Result<Section> {
+        // Its feet are searched for on both faces, which takes some 50 µs.
+        self.ctx.spend(25)?;
         if let Some(ring) = &self.ring {
             let (e, _, _) = self.frame(at)?;
             let d = e - ring.frame.origin;
@@ -6727,6 +6730,7 @@ fn rolled(
         rimmed.set(!rims.is_empty());
     }
     let mut roll = Roll {
+        ctx,
         body,
         missed,
         links,
@@ -9160,7 +9164,7 @@ fn rolled(
         }
     }
     out.pair_radial();
-    let problems = check::check(&out);
+    let problems = check::check_in(ctx, &out)?;
     if !problems.is_empty() {
         return unsupported(&format!("whose result does not check: {}", problems[0]));
     }

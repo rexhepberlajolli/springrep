@@ -1375,7 +1375,7 @@ pub(super) fn blend(
     {
         return unsupported("whose cut leaves part of a picked edge sharp");
     }
-    let problems = check::check(&out);
+    let problems = check::check_in(ctx, &out)?;
     if !problems.is_empty() {
         return unsupported(&format!("whose result does not check: {}", problems[0]));
     }

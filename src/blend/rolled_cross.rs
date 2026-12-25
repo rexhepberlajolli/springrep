@@ -507,7 +507,7 @@ pub(super) fn blend(
             )),
         })?;
     }
-    let problems = check::check(&out);
+    let problems = check::check_in(ctx, &out)?;
     if !problems.is_empty() {
         return unsupported(&format!("whose result does not check: {}", problems[0]));
     }
