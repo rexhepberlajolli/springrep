@@ -50,6 +50,12 @@ pub(crate) fn opening(to: &Cone, s: f64) -> Surface {
     })
 }
 
+/// Why a move that leaves nothing of the solid is refused, where its faces would go on past there.
+pub(crate) const PASSED: &str = "faces moved through each other: nothing of the solid is left";
+
+/// The share of a move that is still its beginning.
+const BEGUN: f64 = 1e-6;
+
 /// How short an edge is, in mm, before the move takes it to have closed.
 const CLOSED: f64 = 10.0 * tol::LINEAR;
 
@@ -169,11 +175,13 @@ fn lengths(b: &Brep) -> Vec<f64> {
 }
 
 /// `b` with the faces of `paths` moved to the ends of their paths, its topology changed where a
-/// face closes on the way, and the faces of `b` that closed.
+/// face closes on the way, and the faces of `b` that closed. Faces that come level become one; with
+/// `by_name`, only those of the same names.
 pub(crate) fn through(
     ctx: &Ctx,
     b: &Brep,
     paths: &HashMap<FaceId, Path>,
+    by_name: bool,
 ) -> Result<(Brep, Vec<FaceId>)> {
     let mut cur = b.clone();
     // The face of `b` each face of `cur` comes from.
@@ -201,7 +209,7 @@ pub(crate) fn through(
             Ok(out) if changed => {
                 let kept: HashSet<FaceId> = from.values().copied().collect();
                 let closed = b.face_ids().filter(|f| !kept.contains(f)).collect();
-                return Ok((unify_in(ctx, &out)?, closed));
+                return Ok((unify_in(ctx, &out, by_name)?, closed));
             }
             Ok(out) => return Ok((out, Vec::new())),
             Err(Error::Canceled) => return Err(Error::Canceled),
@@ -218,6 +226,15 @@ pub(crate) fn through(
             Ok(start) => reached.push(Reached::new(s0, &start)),
             Err(Error::Canceled) => return Err(Error::Canceled),
             Err(_) => {}
+        }
+        // Nothing has closed yet where the move has only begun: a solid that cannot take even that
+        // reaches no share after it either.
+        if !changed {
+            match at(BEGUN) {
+                Ok(_) => {}
+                Err(Error::Canceled) => return Err(Error::Canceled),
+                Err(_) => hi = lo,
+            }
         }
         let (mut guesses, mut guessed, mut probe) = (0, None::<(f64, f64)>, None::<f64>);
         // Where an edge shrinks in proportion to the move, the first guess is where it closes, and
@@ -363,9 +380,7 @@ pub(crate) fn through(
             if let Some(near) = near
                 && passing(ctx, &near, path_of)?
             {
-                return Err(Error::InvalidInput(
-                    "faces moved through each other: nothing of the solid is left".into(),
-                ));
+                return Err(Error::InvalidInput(PASSED.into()));
             }
             ctx.poll()?;
             return Ok((Brep::new(), b.face_ids().collect()));
@@ -870,7 +885,7 @@ mod tests {
 
         let counting = Ctx::canceling_at(u64::MAX);
         let paths = make_paths(&cube, &counting);
-        let plain = through(&counting, &cube, &paths);
+        let plain = through(&counting, &cube, &paths, false);
         assert!(matches!(plain, Err(Error::InvalidInput(_))), "{plain:?}");
         let last = counting.polls();
         assert!(last >= 2, "{last} polls");
@@ -880,7 +895,10 @@ mod tests {
         let stopped = Ctx::canceling_at(last);
         let paths = make_paths(&cube, &stopped);
         assert!(
-            matches!(through(&stopped, &cube, &paths), Err(Error::Canceled)),
+            matches!(
+                through(&stopped, &cube, &paths, false),
+                Err(Error::Canceled)
+            ),
             "expected Canceled at poll {last}"
         );
     }

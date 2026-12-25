@@ -11,7 +11,9 @@ use std::collections::BTreeSet;
 use std::f64::consts::{FRAC_PI_2, TAU};
 
 use crate::{
-    Error, Result, check,
+    Error, Result,
+    boolean::{Known, Op, boolean_known, csi::signed_distance, twins::union_all_known},
+    check,
     ctx::Ctx,
     error::invalid,
     geom::{
@@ -227,7 +229,7 @@ fn drafted<'a>(
         {
             return Ok(out);
         }
-        through::through(&Ctx::NONE, b, &paths)
+        through::through(&Ctx::NONE, b, &paths, false)
             .map(|(out, _)| out)
             .map_err(|_| e)
     })
@@ -315,6 +317,17 @@ pub(crate) fn offset_faces_traced(
     b: &Brep,
     by: &HashMap<FaceId, f64>,
 ) -> Result<(Brep, Vec<FaceId>, bool)> {
+    offset_followed(ctx, b, by, false)
+}
+
+/// [`offset_faces_traced`]; with `by_name`, faces that come level become one only where their
+/// names are the same.
+pub(super) fn offset_followed(
+    ctx: &Ctx,
+    b: &Brep,
+    by: &HashMap<FaceId, f64>,
+    by_name: bool,
+) -> Result<(Brep, Vec<FaceId>, bool)> {
     ctx.poll()?;
     clear_of_contacts(b, by.keys())?;
     // Where a face closes on the way, a round offset past its radius or a riser between two faces
@@ -352,13 +365,13 @@ pub(crate) fn offset_faces_traced(
             // however it is followed there: only its slab, trimmed where its parallel crosses
             // itself, builds it.
             if matches!(&e, Error::Unsupported(why) if why == FOLDED || why == CROSSED) {
-                return slabbed(ctx, b, by)
+                return slabbed(ctx, b, by, by_name)
                     .map(|out| (out, Vec::new(), false))
                     .map_err(refused);
             }
-            let followed = through::through(ctx, b, &paths).or_else(|r| match r {
+            let followed = through::through(ctx, b, &paths, by_name).or_else(|r| match r {
                 Error::Canceled | Error::InvalidInput(_) => Err(r),
-                _ => slabbed(ctx, b, by)
+                _ => slabbed(ctx, b, by, by_name)
                     .map(|out| (out, Vec::new()))
                     .map_err(refused),
             });
@@ -372,8 +385,9 @@ pub(crate) fn offset_faces_traced(
 /// only where every edge a moved face is on keeps the corner the slabs make: a face beside one
 /// that stays meets it square, so the slab's side lies on the other face; two faces moved by one
 /// distance meet where the slabs leave a sharp corner (moved in at a convex edge, out at a concave
-/// one) or tangentially. Otherwise an error.
-fn slabbed(ctx: &Ctx, b: &Brep, by: &HashMap<FaceId, f64>) -> Result<Brep> {
+/// one) or tangentially. Otherwise an error. With `by_name`, faces on one surface become one only
+/// where their names are the same.
+fn slabbed(ctx: &Ctx, b: &Brep, by: &HashMap<FaceId, f64>, by_name: bool) -> Result<Brep> {
     let shoulder = if by.len() == 1 {
         by.iter()
             .next()
@@ -494,19 +508,76 @@ fn slabbed(ctx: &Ctx, b: &Brep, by: &HashMap<FaceId, f64>) -> Result<Brep> {
     distances.dedup();
     for d in distances {
         let faces = b.face_ids().filter(|f| by.get(f) == Some(&d));
-        let slabs = super::near::slabs(ctx, b, faces, d, feature)?;
+        let mut slabs = super::near::slabs(ctx, b, faces, d, feature)?;
+        if by_name {
+            for slab in &mut slabs {
+                name_sides(b, by, slab);
+            }
+        }
         if d > 0.0 {
             grow.extend(slabs);
         } else {
             cut.extend(slabs);
         }
     }
-    let grown = crate::boolean::twins::union_all_in(ctx, &grow.iter().collect::<Vec<_>>())?;
+    let known = Known {
+        by_name,
+        ..Known::default()
+    };
+    let grown = union_all_known(ctx, &grow.iter().collect::<Vec<_>>(), &known)?;
     if cut.is_empty() {
         return Ok(grown);
     }
-    let cut = crate::boolean::twins::union_all_in(ctx, &cut.iter().collect::<Vec<_>>())?;
-    crate::boolean::twins::difference_in(ctx, &grown, &cut)
+    let cut = union_all_known(ctx, &cut.iter().collect::<Vec<_>>(), &known)?;
+    boolean_known(ctx, &grown, &cut, Op::Difference, &known)
+}
+
+/// Gives each side of `slab`, over an edge between a face that moves and one that stays, the names
+/// of the one that stays: that goes on in it.
+fn name_sides(b: &Brep, by: &HashMap<FaceId, f64>, slab: &mut Brep) {
+    let points = |s: &Brep, e: EdgeId| {
+        let x = s.edge(e);
+        let at = |k: f64| x.range.0 + (x.range.1 - x.range.0) * k;
+        let curve = x.curve.clone();
+        curve.map(|c| [0.25, 0.5, 0.75].map(|k| c.eval(at(k))))
+    };
+    let edges_of = |s: &Brep, f: FaceId| {
+        let loops = s.face(f).loops.iter();
+        let coedges = loops.flat_map(|&lp| &s.lp(lp).coedges);
+        coedges.map(|&c| s.coedge(c).edge).collect::<Vec<_>>()
+    };
+    let moves = |f: FaceId| by.get(&f).is_some_and(|&d| d != 0.0);
+    let mut stays = Vec::new();
+    for e in b.edge_ids() {
+        let [c, k] = b.edge_uses(e)[..] else { continue };
+        let (f, g) = (b.coedge_face(c), b.coedge_face(k));
+        if moves(f) != moves(g)
+            && let Some([_, p, _]) = points(b, e)
+        {
+            stays.push((p, if moves(f) { g } else { f }));
+        }
+    }
+    for h in slab.face_ids().collect::<Vec<_>>() {
+        let edges = edges_of(slab, h);
+        let over = |p: Point3| {
+            edges.iter().any(|&e| {
+                let x = slab.edge(e);
+                x.curve.as_ref().is_some_and(|c| {
+                    let t = c.project(p, x.range.0, x.range.1);
+                    c.eval(t).dist(p) <= tol::LINEAR
+                })
+            })
+        };
+        let on = |g: FaceId| {
+            let surface = &b.face(g).surface;
+            let all = edges.iter().filter_map(|&e| points(slab, e)).flatten();
+            all.into_iter()
+                .all(|p| signed_distance(surface, p).abs() <= tol::LINEAR)
+        };
+        if let Some(&(_, g)) = stays.iter().find(|&&(p, g)| over(p) && on(g)) {
+            slab.set_face_names(h, b.face(g).names.clone());
+        }
+    }
 }
 
 /// A full annular shoulder moving into a coaxial round groove. The
@@ -2054,7 +2125,8 @@ pub fn move_faces_by(b: &Brep, faces: &[FaceId], motion: &Transform) -> Result<B
             };
             let d = motion.t.dot(normal);
             if d < 0.0 && matches!(err, Error::InvalidResult(_)) {
-                return slabbed(&Ctx::NONE, b, &HashMap::from_iter([(f, d)])).map_err(|_| err);
+                return slabbed(&Ctx::NONE, b, &HashMap::from_iter([(f, d)]), false)
+                    .map_err(|_| err);
             }
         }
         Err(err)
@@ -2724,4 +2796,4 @@ mod elliptic;
 mod meeting;
 #[cfg(test)]
 mod tests;
-mod through;
+pub(super) mod through;

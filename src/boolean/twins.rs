@@ -1,6 +1,9 @@
 //! The functions of [`crate::ctx::boolean`]: the booleans, with a [`Ctx`] first.
 
-use super::{Facts, Glue, Imprinted, Op, SplitFaces, apart_groups, boolean_in, gathered};
+use super::{
+    Facts, Glue, Imprinted, Known, Op, SplitFaces, apart_groups, boolean_in, boolean_known,
+    gathered,
+};
 use crate::{
     Result,
     ctx::{Ctx, Stage},
@@ -52,6 +55,11 @@ pub fn union_all(ctx: &Ctx, parts: &[&Brep]) -> Result<Brep> {
 
 /// [`union_all`], leaving `ctx` at its last stage rather than done, for another operation to go on.
 pub(crate) fn union_all_in(ctx: &Ctx, parts: &[&Brep]) -> Result<Brep> {
+    union_all_known(ctx, parts, &Known::default())
+}
+
+/// [`union_all_in`], each boolean taking what is `known`.
+pub(crate) fn union_all_known(ctx: &Ctx, parts: &[&Brep], known: &Known) -> Result<Brep> {
     ctx.poll()?;
     let mut groups = apart_groups(parts).into_iter();
     let Some(first) = groups.next() else {
@@ -60,17 +68,11 @@ pub(crate) fn union_all_in(ctx: &Ctx, parts: &[&Brep]) -> Result<Brep> {
     let mut out = gathered(parts, &first);
     if groups.len() == 1 {
         let second = gathered(parts, &groups.next().unwrap());
-        return boolean_in(ctx, &out, &second, Op::Union, &Facts::default());
+        return boolean_known(ctx, &out, &second, Op::Union, known);
     }
     let inner = ctx.clone_without_progress();
     for g in ctx.counting(Stage::Combining, groups) {
-        out = boolean_in(
-            &inner,
-            &out,
-            &gathered(parts, &g),
-            Op::Union,
-            &Facts::default(),
-        )?;
+        out = boolean_known(&inner, &out, &gathered(parts, &g), Op::Union, known)?;
     }
     Ok(out)
 }

@@ -23,22 +23,22 @@ use crate::{
 /// result passes the checker or is an error. Faces merge only within a solid, so the solids of
 /// several are unified one by one: they may touch, as an import's parts seated on a board do.
 pub fn unify(b: &Brep) -> Result<Brep> {
-    unify_in(&Ctx::NONE, b)
+    unify_in(&Ctx::NONE, b, false)
 }
 
-/// [`unify`], polling `ctx` as it goes.
-pub(crate) fn unify_in(ctx: &Ctx, b: &Brep) -> Result<Brep> {
+/// [`unify`], polling `ctx` as it goes; with `by_name`, only faces of the same names merge.
+pub(crate) fn unify_in(ctx: &Ctx, b: &Brep, by_name: bool) -> Result<Brep> {
     ctx.poll()?;
     let solids: Vec<SolidId> = b.solid_ids().collect();
     if solids.len() < 2 {
-        return Ok(unify_solid(ctx, b)?.unwrap_or_else(|| b.clone()));
+        return Ok(unify_solid(ctx, b, by_name)?.unwrap_or_else(|| b.clone()));
     }
     let mut out = Brep::new();
     let mut merged = false;
     for s in solids {
         ctx.poll()?;
         let one = solids_of(b, &[s]);
-        match unify_solid(ctx, &one)? {
+        match unify_solid(ctx, &one, by_name)? {
             Some(u) => {
                 merged = true;
                 out.append(&u);
@@ -54,7 +54,7 @@ pub(crate) fn unify_in(ctx: &Ctx, b: &Brep) -> Result<Brep> {
 /// One solid with its same-domain neighbours merged; `None` where no two faces merge. Faces merge
 /// on exact surfaces, so an imported solid's local tolerances only follow the edges and vertices
 /// that remain.
-fn unify_solid(ctx: &Ctx, b: &Brep) -> Result<Option<Brep>> {
+fn unify_solid(ctx: &Ctx, b: &Brep, by_name: bool) -> Result<Option<Brep>> {
     let (faces, pool, vtol, pieces) = sewing_parts(ctx, b)?;
     let n = faces.len();
     let partners = sew::pair_uses(&faces, &pieces)?;
@@ -65,7 +65,7 @@ fn unify_solid(ctx: &Ctx, b: &Brep) -> Result<Option<Brep>> {
         &vtol,
         &partners,
         &Sampler::default(),
-        false,
+        by_name,
     )?;
     if merged.len() == n {
         ctx.poll()?;
@@ -268,11 +268,11 @@ mod tests {
         use crate::{Error, math::Vec3, primitive};
         let b = primitive::block(&Frame::WORLD, Vec3::new(10.0, 8.0, 6.0), "b").unwrap();
         assert!(matches!(
-            unify_in(&Ctx::canceling_at(1), &b),
+            unify_in(&Ctx::canceling_at(1), &b, false),
             Err(Error::Canceled)
         ));
         let counting = Ctx::canceling_at(u64::MAX);
-        assert_eq!(unify_in(&counting, &b).unwrap(), b);
+        assert_eq!(unify_in(&counting, &b, false).unwrap(), b);
         let polls = counting.polls();
         assert!(
             polls >= b.face_count() as u64,
@@ -281,7 +281,10 @@ mod tests {
         );
         for n in [1, polls / 2, polls] {
             assert!(
-                matches!(unify_in(&Ctx::canceling_at(n), &b), Err(Error::Canceled)),
+                matches!(
+                    unify_in(&Ctx::canceling_at(n), &b, false),
+                    Err(Error::Canceled)
+                ),
                 "poll {n} of {polls}"
             );
         }

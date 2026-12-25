@@ -4,7 +4,7 @@
 
 pub use super::delete::twins::delete_faces;
 
-use super::tweak;
+use super::{smooth, tweak};
 use crate::{
     Result,
     ctx::{Ctx, Stage},
@@ -34,6 +34,20 @@ pub fn offset_faces(
     ctx.enter(Stage::Offsetting, None);
     let inner = ctx.clone_without_progress();
     ctx.finish(tweak::offset_faces_closing(&inner, b, &tweak::fixed(by)).map(|(out, _)| out))
+}
+
+/// [`crate::edit::smooth_faces`], under `ctx`.
+pub fn smooth_faces(ctx: &Ctx, b: &Brep) -> Result<Vec<Vec<FaceId>>> {
+    ctx.poll()?;
+    ctx.finish(smooth::smooth_faces_in(ctx, b))
+}
+
+/// [`crate::edit::offset_smooth`], under `ctx`.
+pub fn offset_smooth(ctx: &Ctx, b: &Brep, faces: &[FaceId], distance: f64) -> Result<Brep> {
+    ctx.poll()?;
+    ctx.enter(Stage::Offsetting, None);
+    let inner = ctx.clone_without_progress();
+    ctx.finish(smooth::offset_smooth_in(&inner, b, faces, distance))
 }
 
 /// [`crate::edit::thicken`], under `ctx`.
