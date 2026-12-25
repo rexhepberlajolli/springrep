@@ -46,6 +46,7 @@ pub mod overlap;
 pub mod pick;
 pub mod primitive;
 pub mod probe;
+pub mod profile;
 pub mod sew;
 pub mod sheet;
 pub mod step;

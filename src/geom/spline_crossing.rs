@@ -42,6 +42,8 @@ pub(crate) struct Stretch<'a> {
     points: Vec<Vec2>,
     bounds: Aabb,
     strip: Option<Strip>,
+    /// Whether it is one piece, and polynomial.
+    one_polynomial: bool,
     depth: u32,
 }
 
@@ -90,6 +92,17 @@ impl Stretch<'_> {
     pub(crate) fn chord(&self) -> Vec2 {
         let (start, end) = self.ends();
         (end - start) / start.dist(end).max(f64::MIN_POSITIVE)
+    }
+
+    /// The point of a stretch of one polynomial piece at fraction `t` of its parameters.
+    fn at(&self, t: f64) -> Vec2 {
+        let mut row = self.points.clone();
+        for k in (1..row.len()).rev() {
+            for i in 0..k {
+                row[i] = row[i].lerp(row[i + 1], t);
+            }
+        }
+        row[0]
     }
 
     /// Whether it may come within `reach` of `p`.
@@ -167,53 +180,124 @@ fn proven_crossing(x: &Stretch, y: &Stretch) -> Option<Vec2> {
 /// may cross there or only pass near each other, which is left to the caller. Stretches may cross
 /// at the knot both end on, where only a gap of more than the tolerance proves them apart.
 pub(crate) fn own_crossings(ctx: &Ctx, spline: &Spline) -> Result<Vec<(f64, f64)>> {
-    let mut near = Vec::new();
-    cross_alone(ctx, &spline.whole(), &mut near)?;
-    Ok(near)
+    let mut near = Near {
+        step: &|_| ctx.poll(),
+        touches: false,
+        found: Vec::new(),
+    };
+    near.alone(&spline.whole())?;
+    let middle = |r: (f64, f64)| r.0.midpoint(r.1);
+    let found = near.found.into_iter();
+    Ok(found.map(|[x, y]| (middle(x), middle(y))).collect())
 }
 
-fn cross_alone(ctx: &Ctx, x: &Stretch, near: &mut Vec<(f64, f64)>) -> Result<()> {
-    ctx.poll()?;
-    if !x.is_finite() || x.is_flat() || steps_point_one_way(&[x]) {
-        return Ok(());
+/// The parameters of two stretches found near each other.
+pub(crate) type NearRanges = [(f64, f64); 2];
+
+/// Every pair of stretches of `x` and `y`, or of `x` and a later part of itself with no `y`, that
+/// may come within the tolerance of each other, by the subdivision of [`own_crossings`]: where
+/// they cross, and also where they only touch or run along each other. `step` is called before
+/// each pair is looked at, with how many control points it has, and ends the search where it fails.
+pub(crate) fn near_stretches(
+    step: &dyn Fn(usize) -> Result<()>,
+    x: &Spline,
+    y: Option<&Spline>,
+) -> Result<Vec<NearRanges>> {
+    let mut near = Near {
+        step,
+        touches: true,
+        found: Vec::new(),
+    };
+    match y {
+        Some(y) => near.in_pair(&x.whole(), &y.whole(), false)?,
+        None => near.alone(&x.whole())?,
     }
-    if let Some((a, b)) = x.split_at_knot() {
-        cross_alone(ctx, &a, near)?;
-        cross_alone(ctx, &b, near)?;
-        cross_in_pair(ctx, &a, &b, true, near)?;
-    }
-    Ok(())
+    Ok(near.found)
 }
 
-fn cross_in_pair(
-    ctx: &Ctx,
-    x: &Stretch,
-    y: &Stretch,
-    joined: bool,
-    near: &mut Vec<(f64, f64)>,
-) -> Result<()> {
-    ctx.poll()?;
-    if apart(x, y, tol::LINEAR)
-        || (joined && steps_point_one_way(&[x, y]))
-        || never_cross_abreast(x, y)
-    {
-        return Ok(());
-    }
-    if x.is_flat() && y.is_flat() {
-        if !joined {
-            let middle = |s: &Stretch| s.range.0.midpoint(s.range.1);
-            near.push((middle(x), middle(y)));
+/// The search of [`own_crossings`], and with `touches` of [`near_stretches`].
+struct Near<'a> {
+    step: &'a dyn Fn(usize) -> Result<()>,
+    touches: bool,
+    found: Vec<NearRanges>,
+}
+
+impl Near<'_> {
+    fn alone(&mut self, x: &Stretch) -> Result<()> {
+        (self.step)(x.points.len())?;
+        // A flat stretch can't cross itself, but it can run back along itself.
+        let small = if self.touches {
+            x.bounds.diagonal() <= tol::LINEAR
+        } else {
+            x.is_flat()
+        };
+        if !x.is_finite() || small || steps_point_one_way(&[x]) {
+            return Ok(());
         }
-    } else if x.bounds.diagonal() >= y.bounds.diagonal() {
         if let Some((a, b)) = x.split_at_knot() {
-            cross_in_pair(ctx, &a, y, false, near)?;
-            cross_in_pair(ctx, &b, y, joined, near)?;
+            self.alone(&a)?;
+            self.alone(&b)?;
+            self.in_pair(&a, &b, true)?;
         }
-    } else if let Some((c, d)) = y.split_at_knot() {
-        cross_in_pair(ctx, x, &d, false, near)?;
-        cross_in_pair(ctx, x, &c, joined, near)?;
+        Ok(())
     }
-    Ok(())
+
+    fn in_pair(&mut self, x: &Stretch, y: &Stretch, joined: bool) -> Result<()> {
+        (self.step)(x.points.len() + y.points.len())?;
+        if apart(x, y, tol::LINEAR) || (joined && steps_point_one_way(&[x, y])) {
+            return Ok(());
+        }
+        match abreast(x, y) {
+            Abreast::Apart => return Ok(()),
+            Abreast::Together => {
+                if self.touches {
+                    self.found.push([x.range, y.range]);
+                }
+                return Ok(());
+            }
+            Abreast::InTurn([s, t]) => {
+                if self.touches && !joined {
+                    self.found.push([(s, s), (t, t)]);
+                }
+                return Ok(());
+            }
+            Abreast::Unproven => {}
+        }
+        let size = x.bounds.diagonal().max(y.bounds.diagonal());
+        if x.is_flat() && y.is_flat() && !(self.touches && joined && size > tol::LINEAR) {
+            if !joined {
+                self.found.push([x.range, y.range]);
+            }
+        } else if x.bounds.diagonal() >= y.bounds.diagonal() {
+            if let Some((a, b)) = x.split_at_knot() {
+                self.in_pair(&a, y, false)?;
+                self.in_pair(&b, y, joined)?;
+            }
+        } else if let Some((c, d)) = y.split_at_knot() {
+            self.in_pair(x, &d, false)?;
+            self.in_pair(x, &c, joined)?;
+        }
+        Ok(())
+    }
+}
+
+/// How far round `p` the spline turns, seen from there, counter-clockwise: a stretch whose box or
+/// strip does not hold `p` turns as its chord does.
+pub(crate) fn turn_about(ctx: &Ctx, spline: &Spline, p: Vec2) -> Result<f64> {
+    let mut turn = 0.0;
+    let mut left = vec![spline.whole()];
+    while let Some(x) = left.pop() {
+        ctx.poll()?;
+        match x.may_reach(p, 0.0).then(|| x.split()).flatten() {
+            Some((a, b)) => left.extend([a, b]),
+            None => {
+                let (start, end) = x.ends();
+                let (u, v) = (start - p, end - p);
+                turn += u.cross(v).atan2(u.dot(v));
+            }
+        }
+    }
+    Ok(turn)
 }
 
 /// `spline` cut, in order, into stretches that each keep within 60° of the way from their start to
@@ -239,25 +323,32 @@ pub(crate) fn one_way<'a>(
     Ok(out)
 }
 
-/// Whether two stretches of one polynomial piece each are proven not to cross, by the gap between
-/// them across `y`'s chord wherever they lie abreast along it: it stays more than the tolerance to
-/// one side, or within the tolerance while they keep to one direction within [`tol::TANGENT`]. The
-/// second may still be a crossing, at an angle too slight for the caller to take as one. A curve seen
-/// edge on, or nearly, has many such pairs. The differences between the control points of the parts
+/// What [`abreast`] proves of two stretches.
+enum Abreast {
+    /// The gap between them stays more than the tolerance to one side, or one only follows the
+    /// other.
+    Apart,
+    /// One only follows the other, and they meet between, at these parameters.
+    InTurn([f64; 2]),
+    /// They stay within the tolerance of each other and keep to one direction within
+    /// [`tol::TANGENT`]. They may still cross, at an angle too slight for the caller to take as one.
+    Together,
+    Unproven,
+}
+
+/// What two stretches of one polynomial piece each are proven to do, by the gap between them across
+/// `y`'s chord wherever they lie abreast along it. A curve seen edge on, or nearly, has many pairs
+/// that stay together. The differences between the control points of the parts
 /// abreast bound the gap between their points at one parameter, and the steepest control steps bound
 /// what the gap along the chord between those points adds to it.
-fn never_cross_abreast(x: &Stretch, y: &Stretch) -> bool {
-    let one_polynomial = |s: &Stretch| {
-        let weights = &s.spline.homogeneous;
-        s.points.len() == s.spline.degree + 1 && weights.iter().all(|h| h[3] == weights[0][3])
-    };
-    if !(one_polynomial(x) && one_polynomial(y)) {
-        return false;
+fn abreast(x: &Stretch, y: &Stretch) -> Abreast {
+    if !(x.one_polynomial && y.one_polynomial) || x.points.len() != y.points.len() {
+        return Abreast::Unproven;
     }
     let ((a, b), (p, q)) = (y.ends(), x.ends());
     let length = a.dist(b);
     if length == 0.0 {
-        return false;
+        return Abreast::Unproven;
     }
     let chord = (b - a) / length;
     let [from, to] = [p, q].map(|end| (end - a).dot(chord) / length);
@@ -268,22 +359,37 @@ fn never_cross_abreast(x: &Stretch, y: &Stretch) -> bool {
         steps.all(|step| step.dot(chord) * way > 0.0 || step == Vec2::ZERO)
     };
     if from == to || !(runs_on(x, way) && runs_on(y, 1.0)) {
-        return false;
+        return Abreast::Unproven;
     }
     let on_y = [from.min(to).max(0.0), from.max(to).min(1.0)];
+    // How far along its parameters `s` is where it reaches each of two places along the chord.
+    let reached = |s: &Stretch, at: [f64; 2]| {
+        let along = s.points.iter().map(|&p| (p - a).dot(chord) / length);
+        let along: Vec<f64> = along.collect();
+        let mut on = at.map(|f| reached_at(&along, f));
+        on.sort_by(f64::total_cmp);
+        on
+    };
     // Two that only follow each other don't cross, but for rounding. Where both end on a crossing,
-    // the pairs that lie abreast up to it have it.
-    if (on_y[1] - on_y[0]) * length <= tol::LINEAR * 1e-3 {
-        return true;
+    // the pairs that lie abreast up to it have it, unless each pair there bends so that along its
+    // own chord it has none. One square to the chord, all of which lies abreast of a point of it,
+    // follows nothing.
+    let overlap = on_y[1] - on_y[0];
+    if overlap * length <= tol::LINEAR * 1e-3 && overlap < 0.5 * (to - from).abs() {
+        let at = [on_y[0].midpoint(on_y[1]); 2];
+        let [on_x, on_y] = [x, y].map(|s| reached(s, at)[0]);
+        if x.at(on_x).dist(y.at(on_y)) > tol::LINEAR {
+            return Abreast::Apart;
+        }
+        let within = |s: &Stretch, on: f64| s.range.0 + (s.range.1 - s.range.0) * on;
+        return Abreast::InTurn([within(x, on_x), within(y, on_y)]);
     }
-    let mut on_x = on_y.map(|f| ((f - from) / (to - from)).clamp(0.0, 1.0));
-    on_x.sort_by(f64::total_cmp);
-    let part = |s: &Stretch, on: [f64; 2]| {
-        let [start, end] = on.map(|f| s.range.0 + (s.range.1 - s.range.0) * f);
+    let part = |s: &Stretch, at: [f64; 2]| {
+        let [start, end] = reached(s, at).map(|f| s.range.0 + (s.range.1 - s.range.0) * f);
         (start < end).then(|| s.spline.stretch((start, end), 0).points)
     };
-    let (Some(mut beside), Some(over)) = (part(x, on_x), part(y, on_y)) else {
-        return false;
+    let (Some(mut beside), Some(over)) = (part(x, on_y), part(y, on_y)) else {
+        return Abreast::Unproven;
     };
     if way < 0.0 {
         beside.reverse();
@@ -304,7 +410,7 @@ fn never_cross_abreast(x: &Stretch, y: &Stretch) -> bool {
     let shift = along.1.max(-along.0);
     let (least, most) = (across.0 - steepest * shift, across.1 + steepest * shift);
     if least > tol::LINEAR || most < -tol::LINEAR {
-        return true;
+        return Abreast::Apart;
     }
     // Where the parameters agree, the directions differ by at most what the control steps do, over
     // the shortest step. Where they are `shift` apart along the chord, `y` turns between them by at
@@ -325,7 +431,55 @@ fn never_cross_abreast(x: &Stretch, y: &Stretch) -> bool {
         .flat_map(|by| steps_y.iter().map(move |step| by.cross(*step).abs()))
         .fold(0.0, f64::max);
     let turn = differing / shortest + shift * bend / shortest.powi(3);
-    most.max(-least) <= tol::LINEAR && turn <= tol::TANGENT
+    if most.max(-least) <= tol::LINEAR && turn <= tol::TANGENT {
+        Abreast::Together
+    } else {
+        Abreast::Unproven
+    }
+}
+
+/// Where the polynomial of Bernstein coefficients `b`, each beyond the last or all the other way,
+/// reaches `value`: 0 or 1 where it lies at that end or past it.
+fn reached_at(b: &[f64], value: f64) -> f64 {
+    let up = b[b.len() - 1] >= b[0];
+    let short = |v: f64| if up { v < value } else { v > value };
+    if !short(b[0]) {
+        return 0.0;
+    }
+    if short(b[b.len() - 1]) || b[b.len() - 1] == value {
+        return 1.0;
+    }
+    // Newton's method, held between places short of it and past it.
+    let (mut lo, mut hi) = (0.0, 1.0);
+    let mut t = (value - b[0]) / (b[b.len() - 1] - b[0]);
+    let mut row = b.to_vec();
+    for _ in 0..64 {
+        row.copy_from_slice(b);
+        for k in (2..row.len()).rev() {
+            for i in 0..k {
+                row[i] += (row[i + 1] - row[i]) * t;
+            }
+        }
+        let step = row[1] - row[0];
+        let v = row[0] + step * t;
+        if short(v) {
+            lo = t;
+        } else {
+            hi = t;
+        }
+        let by = (value - v) / (step * (b.len() - 1) as f64);
+        let next = t + by;
+        let next = if next > lo && next < hi {
+            next
+        } else {
+            0.5 * (lo + hi)
+        };
+        if (next - t).abs() <= f64::EPSILON {
+            break;
+        }
+        t = next;
+    }
+    t
 }
 
 fn steps(points: &[Vec2]) -> impl Iterator<Item = Vec2> {
@@ -440,6 +594,19 @@ impl Spline {
         }
     }
 
+    /// The spline over `domain`, inside its own, with what else it has left out.
+    pub(crate) fn over(&self, domain: (f64, f64)) -> Spline {
+        let (p, (s, e)) = (self.degree, domain);
+        let first = self.knots.partition_point(|&k| k <= s).max(p + 1) - 1;
+        let last = (self.knots.partition_point(|&k| k < e) - 1).min(self.homogeneous.len() - 1);
+        Spline {
+            degree: p,
+            knots: self.knots[first - p..=last + p + 1].to_vec(),
+            homogeneous: self.homogeneous[first - p..=last].to_vec(),
+            domain,
+        }
+    }
+
     pub(crate) fn whole(&self) -> Stretch<'_> {
         self.stretch(self.domain, 0)
     }
@@ -449,7 +616,8 @@ impl Spline {
         let first = self.knots.partition_point(|&k| k <= s).max(p + 1) - 1;
         let last = (self.knots.partition_point(|&k| k < e) - 1).min(self.homogeneous.len() - 1);
         let knots = &self.knots[first - p..=last + p + 1];
-        let (_, points) = spline_piece(p, knots, &self.homogeneous[first - p..=last], (s, e));
+        let homogeneous = &self.homogeneous[first - p..=last];
+        let (_, points) = spline_piece(p, knots, homogeneous, (s, e));
         let points: Vec<Vec2> = points
             .iter()
             .map(|h| Vec2::new(h[0] / h[3], h[1] / h[3]))
@@ -459,6 +627,8 @@ impl Spline {
             range: (s, e),
             bounds: box_of(points.iter().copied()),
             strip: Strip::about(&points),
+            one_polynomial: points.len() == p + 1
+                && homogeneous.iter().all(|h| h[3] == homogeneous[0][3]),
             points,
             depth,
         }

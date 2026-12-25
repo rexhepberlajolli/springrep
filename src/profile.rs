@@ -1,10 +1,13 @@
 //! Planar profiles in sketch coordinates: closed loops of named segments, the first loop the
 //! outer boundary and the rest holes. A sweep names each face it makes after its segment.
 
+mod areas;
 mod crossing;
 pub mod region;
 mod touch;
 
+pub(crate) use areas::areas_in;
+pub use areas::{Area, Areas, Side, Sides, areas};
 pub(crate) use touch::Touching;
 
 use std::collections::BTreeSet;

@@ -352,7 +352,7 @@ fn cannot_cut() -> Error {
 
 /// `segment` cut at the fractions `cuts`, sorted and inside it, in its direction; a closed one
 /// from its first cut round to it again. `None` for a spline that cannot be cut.
-fn pieces(segment: &Segment, cuts: &[f64]) -> Option<Vec<Segment>> {
+pub(super) fn pieces(segment: &Segment, cuts: &[f64]) -> Option<Vec<Segment>> {
     let mut bounds = vec![0.0];
     bounds.extend_from_slice(cuts);
     bounds.push(1.0);
@@ -433,14 +433,20 @@ fn pieces(segment: &Segment, cuts: &[f64]) -> Option<Vec<Segment>> {
             ts.sort_by(f64::total_cmp);
             let (open, ends) = match curve.period() {
                 Some(period) => {
-                    let first = param(cuts[0]);
+                    // In the first period, where it is opened: against the parameter, a cut at the
+                    // very start is a period on.
+                    let first = a + (param(cuts[0]) - a).rem_euclid(period);
                     let mut ends: Vec<f64> = ts
                         .iter()
                         .map(|&t| first + (t - first).rem_euclid(period))
                         .collect();
                     ends.sort_by(f64::total_cmp);
-                    ends.push(first + period);
-                    (curve.opened_at(first).ok()?, ends)
+                    // It opens at a knot where the cut is all but on one.
+                    let open = curve.opened_at(first).ok()?;
+                    let (start, end) = open.domain();
+                    ends[0] = start;
+                    ends.push(end);
+                    (open, ends)
                 }
                 None => {
                     let mut ends = vec![a];

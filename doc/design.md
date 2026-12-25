@@ -173,6 +173,20 @@ two sheets. A revolve (`sweep::revolve`) does the same with the rings the touchi
 into, and a whole turn's sheets with no face from a chain round the outside are voids; it refuses
 loops that touch on the axis. The other sweeps refuse a profile whose loops touch, as unsupported.
 
+Loose curves become profiles through `profile::areas`, which finds the smallest closed areas between
+them. Each curve is cut where another crosses it, touches it, ends on it, or starts or stops running
+along it, pieces that coincide become one edge, and edges with one area on both sides bound nothing.
+A spline
+meets another curve, or itself, in the stretches that the subdivision of `spline_crossing` cannot
+prove apart; there the gap to the other curve, signed by its side, gives the crossings, and a stretch
+that stays within `LINEAR` for longer than `RESOLVED` is a run along each other, cut at both ends.
+Where a spline stops or has a corner it may turn back along itself, so it is searched in parts from
+there. Round a vertex the edges are ordered by direction, and those within 0.01 rad by which side of
+each other they are on the first circle about the vertex on which they are well apart. Each area
+knows the curves round it and the side of each it lies on. `Areas::joined` walks round several at
+once, over the edges they share, and gives one profile for each set connected along edges. The work
+is counted, not timed, and input past a fixed amount is refused, the same everywhere.
+
 A periodic B-spline of any degree up to 3 is made from its knots and control points
 (`BSpline::periodic`, the first `p` points repeated after the rest and the knots a period apart at
 both ends) or from a control polygon alone (`BSpline::periodic_uniform`, one unit knot span to each
@@ -3349,7 +3363,7 @@ its way in from face to face, which only sampling the whole body on every call w
 | `numeric`     | Gauss–Legendre rules, adaptive quadrature, dense and banded solves, roots |
 | `geom/`       | Curves and surfaces                                                       |
 | `topo/`       | The arena, builders, names, pcurves, facts, tolerances, similarities      |
-| `profile`     | Planar sketch profiles, the readings of point lists, regions combined     |
+| `profile`     | Planar sketch profiles, point lists, regions combined, areas of curves    |
 | `primitive`   | Block, cylinder, sphere, ellipsoid, torus, cone; a height-field block     |
 | `sweep`       | Profiles extruded, turned, along legs, a helix or a curve; moving solids  |
 | `loft`        | Solids skinned through planar sections                                    |

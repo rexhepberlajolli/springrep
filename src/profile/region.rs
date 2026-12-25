@@ -170,7 +170,7 @@ impl Geom {
     }
 
     /// The angle the segment turns through as seen from `p`, which is not on it.
-    fn winding(&self, p: Vec2) -> f64 {
+    pub(super) fn winding(&self, p: Vec2) -> f64 {
         let chord = |a: Vec2, b: Vec2| {
             let (u, v) = (a - p, b - p);
             u.cross(v).atan2(u.dot(v))
@@ -210,7 +210,7 @@ impl Geom {
 
 /// Points where the carriers of two segments (infinite line, whole circle) meet. Tangent contact
 /// within the linear tolerance is one point.
-fn carrier_crossings(g: &Geom, h: &Geom) -> Vec<Vec2> {
+pub(super) fn carrier_crossings(g: &Geom, h: &Geom) -> Vec<Vec2> {
     match (g, h) {
         (Geom::Line { a, b }, Geom::Line { a: p, b: q }) => {
             let (d, e) = (*b - *a, *q - *p);

@@ -8,9 +8,10 @@ use super::{Ctx, Progress, Stage, boolean, edit, mesh, step, sweep};
 use crate::{
     Error, Result,
     boolean::Glue,
+    geom::BSpline,
     math::{Frame, Transform, Vec2, Vec3},
     primitive,
-    profile::Profile,
+    profile::{NamedSegment, Profile, Segment},
     sheet::Corners,
     sweep::Motion,
     sweep::extrude,
@@ -552,6 +553,26 @@ fn a_measure_canceled_at_any_poll_is_canceled_or_the_plain_measure() {
     canceled_anywhere("mass properties", |ctx| {
         super::measure::mass_properties(ctx, &drilled)
     });
+}
+
+#[test]
+fn areas_canceled_at_any_poll_are_canceled_or_the_plain_areas() {
+    let round = |n: i32, far: f64| {
+        let at = |k: i32| f64::from(k) * std::f64::consts::TAU / f64::from(n);
+        let points = (0..n).map(|k| Vec3::new(far * at(k).cos(), 5.0 * at(3 * k).sin(), 0.0));
+        BSpline::interpolate_periodic(&points.collect::<Vec<_>>()).unwrap()
+    };
+    let spline = |far: f64| Segment::Spline {
+        curve: round(9, far),
+        reversed: false,
+    };
+    let circle = Segment::Circle {
+        center: Vec2::ZERO,
+        radius: 4.0,
+        ccw: true,
+    };
+    let curves = [spline(6.0), spline(7.0), circle].map(|s| NamedSegment::new(s, "c"));
+    canceled_anywhere("areas", |ctx| super::profile::areas(ctx, &curves));
 }
 
 #[test]

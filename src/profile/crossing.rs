@@ -2,10 +2,10 @@
 //! meet in closed form, as a region's do; an ellipse or a spline meets a line where it meets planes
 //! through the line; a segment whose ends meet, or a conic past a full turn, meets itself; and any
 //! other two curves, or a spline and itself, are refused where subdivision proves they cross. Two
-//! such curves that touch without crossing over are not searched. Where lines, arcs and circles
-//! meet each other, or a line meets a curve, the arms of the loops through the point decide
-//! whether they cross or run along each other there, which is refused, or only touch, which is
-//! kept ([`super::touch`]).
+//! such curves that touch without crossing over are not searched, but where both end at one point.
+//! Where lines, arcs and circles meet each other, a line meets a curve, or two curves end, the arms
+//! of the loops through the point decide whether they cross or run along each other there, which is
+//! refused, or only touch, which is kept ([`super::touch`]).
 
 use std::f64::consts::TAU;
 
@@ -109,7 +109,14 @@ pub(super) fn check_in(
         match meeting_points(&a.segment, &b.segment, (a_then_b, b_then_a), &off_shared) {
             // Two curves found to cross by subdivision cross.
             Meetings::Crossing(Some(p)) => return meet(a, b, p),
-            Meetings::Crossing(None) => {}
+            // Two that both end at a point off a vertex they share touch there at least.
+            Meetings::Crossing(None) => {
+                let ends = |s: &Segment| [s.start(), s.end()];
+                let shared = ends(&a.segment).into_iter().filter(|p| {
+                    off_shared(p) && ends(&b.segment).iter().any(|q| q.dist(*p) <= tol::LINEAR)
+                });
+                met.extend(shared.map(|p| (p, i, j)));
+            }
             Meetings::Points(points) => {
                 met.extend(points.into_iter().filter(off_shared).map(|p| (p, i, j)));
             }
@@ -130,7 +137,7 @@ pub(super) fn check_in(
     Ok(touches)
 }
 
-fn segment_box(segment: &Segment) -> Aabb {
+pub(super) fn segment_box(segment: &Segment) -> Aabb {
     let square = |c: Vec2, r: f64| box_of([c - Vec2::new(r, r), c + Vec2::new(r, r)]);
     match segment {
         Segment::Line { a, b } => box_of([*a, *b]),
@@ -158,6 +165,15 @@ const BOX_SCAN_POLL_INTERVAL: usize = 4096;
 
 /// The pairs `(i, j)`, `i < j`, of `boxes` that meet, sorted.
 fn pairs_of_meeting_boxes_in(ctx: &Ctx, boxes: &[Aabb]) -> Result<Vec<(usize, usize)>> {
+    Ok(some_pairs_of_meeting_boxes(ctx, boxes, usize::MAX)?.unwrap_or_default())
+}
+
+/// [`pairs_of_meeting_boxes_in`], or `None` where there are more than `most`.
+pub(super) fn some_pairs_of_meeting_boxes(
+    ctx: &Ctx,
+    boxes: &[Aabb],
+    most: usize,
+) -> Result<Option<Vec<(usize, usize)>>> {
     let mut by_left: Vec<usize> = (0..boxes.len()).collect();
     by_left.sort_by(|&i, &j| boxes[i].min.x.total_cmp(&boxes[j].min.x));
     let mut out = Vec::new();
@@ -173,12 +189,15 @@ fn pairs_of_meeting_boxes_in(ctx: &Ctx, boxes: &[Aabb]) -> Result<Vec<(usize, us
                 ctx.poll()?;
             }
             if boxes_meet(&boxes[i], &boxes[j]) {
+                if out.len() == most {
+                    return Ok(None);
+                }
                 out.push((i.min(j), i.max(j)));
             }
         }
     }
     out.sort_unstable();
-    Ok(out)
+    Ok(Some(out))
 }
 
 /// Where two segments meet: points that may be touches or crossings, or a crossing proven.
@@ -291,10 +310,10 @@ fn self_crossing(segment: &Segment) -> Option<Vec2> {
 
 impl Spline {
     /// The spline `segment` is, running its way, or a rational quadratic one through each quarter
-    /// turn of a conic; a closed spline unrolled over two periods and taken over one starting
+    /// turn of a conic, or a line as a cubic; a closed spline unrolled over two periods and taken over one starting
     /// `SPLIT` of a period in, and a whole circle from `SPLIT` of a turn, so a seam, where a design
     /// may put a crossing, is never a split.
-    fn of(segment: &Segment) -> Spline {
+    pub(super) fn of(segment: &Segment) -> Spline {
         let polar = |r: f64| (Vec2::new(r, 0.0), Vec2::new(0.0, r));
         match *segment {
             Segment::Arc {
@@ -348,7 +367,15 @@ impl Spline {
                     domain: (0.0, 1.0),
                 }
             }
-            Segment::Line { .. } => unreachable!("a line is met in closed form"),
+            Segment::Line { a, b } => {
+                let points = (0..=3).map(|k| a.lerp(b, f64::from(k) / 3.0));
+                Spline {
+                    degree: 3,
+                    knots: [vec![0.0; 4], vec![1.0; 4]].concat(),
+                    homogeneous: points.map(|q| [q.x, q.y, 0.0, 1.0]).collect(),
+                    domain: (0.0, 1.0),
+                }
+            }
         }
     }
 }
