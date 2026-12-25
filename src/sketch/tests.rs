@@ -1063,6 +1063,19 @@ fn a_dragged_corner_takes_along_only_what_it_has_to() {
 }
 
 #[test]
+fn a_polygon_that_is_dragged_far_stays_regular() {
+    let mut s = polygon(48, true, 0.3);
+    s.still.push(0);
+    for degrees in [93.0, 183.0, 213.0, 303.0_f64] {
+        let way = v(degrees.to_radians().cos(), degrees.to_radians().sin());
+        let to = s.points[1] + way * 9000.0;
+        let out = drag_point(&s, 1, (to.x, to.y));
+        assert!(out.points[1].dist(to) < 1e-3, "{degrees}");
+        assert!(uneven(&out, 48) < 1e-3, "{degrees}: {}", uneven(&out, 48));
+    }
+}
+
+#[test]
 fn a_pointer_out_of_reach_is_followed_as_near_as_possible() {
     // A point on a circle follows the pointer round it.
     let on = sketch(&[(0.0, 0.0), (100.0, 0.0)], 1, &[circle(0, 100.0)]).with(&[

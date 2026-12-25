@@ -3,7 +3,7 @@
 use super::{
     Curve, LIMIT, Pull, Sketch,
     laws::{Law, Measure, point, vector},
-    model::{Model, Net, Size, Ties, good, squares, within},
+    model::{Model, Net, Size, TURN, Ties, good, squares, within},
     sparse::Row,
     spline::Spline,
 };
@@ -209,9 +209,13 @@ impl Chase<'_> {
             }
             let slopes = Slopes::new(&net, x, hard);
             let (mut closer, mut stop) = (0.0, None);
+            let mut part = 1.0;
             for _ in 0..MOST_TRIES {
                 model.spend(net.cost())?;
-                let (step, ahead) = slopes.step(stay);
+                let (mut step, ahead) = slopes.step(stay);
+                let turns = model.turn(&sizes, x, &net.moved(x, &step)) > TURN;
+                step.iter_mut().for_each(|s| *s *= part);
+                let ahead = (was + part * (ahead.sqrt() - was)).powi(2);
                 let aim = net.moved(x, &step);
                 let mut crushed = model.crushed(&sizes, x, &aim, least).into_iter();
                 let new = crushed.find(|k| !held.contains(k));
@@ -234,6 +238,12 @@ impl Chase<'_> {
                     (closer, *x) = (was - now, y);
                     break;
                 }
+                // What has to turn goes less far first, because it bends when the laws count less.
+                if stay <= STAY && turns && part > 0.05 {
+                    part *= 0.3;
+                    continue;
+                }
+                part = 1.0;
                 stay = (stay * 10.0).max(1e-6);
             }
             // To hold how fast a spline goes at the least changes much, unless it is nearly there.
