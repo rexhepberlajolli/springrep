@@ -47,3 +47,22 @@ pub fn thicken(ctx: &Ctx, s: &Brep, faces: &[FaceId], thickness: f64) -> Result<
         thickness,
     ))
 }
+
+/// [`crate::edit::pull_faces`], under `ctx`.
+pub fn pull_faces(
+    ctx: &Ctx,
+    s: &Brep,
+    faces: &[FaceId],
+    distance: f64,
+    feature: &str,
+) -> Result<Brep> {
+    ctx.poll()?;
+    ctx.enter(Stage::Offsetting, None);
+    ctx.finish(super::pull::pull_faces_in(
+        &ctx.clone_without_progress(),
+        s,
+        faces,
+        distance,
+        feature,
+    ))
+}

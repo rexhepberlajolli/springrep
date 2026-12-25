@@ -33,6 +33,7 @@ use crate::{
         Circle, Cone, Curve, Cylinder, Extrusion, Line, Pipe, Plane, Revolution, Sphere, Surface,
         Torus,
     },
+    hash::HashMap,
     math::{Frame, Point3, Transform, Vec2, Vec3},
     profile::{
         NamedSegment, PlacedSegment, Profile, Segment,
@@ -834,7 +835,140 @@ fn extrude_unchecked_in(
 ) -> Result<Brep> {
     let base = extrusion_base(frame, distance)?;
     let touching = profile.touching_in(ctx)?;
-    let mut extrusion = ExtrusionBuilder::new(frame.z, distance.abs(), touching.touch.len());
+    let caps = cap_faces(&touching);
+    let placed = place(&touching.profile, &base);
+    let (mut b, faces, side) = prism(
+        &base,
+        distance,
+        touching.touch.len(),
+        &placed,
+        &touching.starts,
+        &caps,
+        feature,
+    );
+    // Where loops touch, the vertical edge there has four faces or more: each side face ending
+    // there pairs with the one its boundary runs on to, across the material between them, and
+    // lies beside the one counter-clockwise of it, across the empty wedge.
+    for (l, sides) in side.iter().enumerate() {
+        for (i, &(_, _, end)) in sides.iter().enumerate() {
+            let k = sides.len();
+            if touching.touch[touching.starts[l][(i + 1) % k]] {
+                let (nl, ni) = touching.next[l][i];
+                b.pair(end, side[nl][ni].1);
+            }
+        }
+    }
+    for &((l, i), (ol, oi)) in &touching.beside {
+        b.set_beside(side[l][i].2, side[ol][oi].1);
+    }
+    Ok(in_shells(b, &faces))
+}
+
+/// What plane face `f` of `s` sweeps when it moves `distance` along its outward normal, against it
+/// when negative: [`extrude`] of its outline and holes. `start` is the cap at the face, and `name`
+/// gives the name of the side face over a coedge, from that normal. The curves stay as they are, so
+/// a side face lies on the surface of a face beside `f` that is flush with it.
+pub(crate) fn extrude_face(
+    ctx: &Ctx,
+    s: &Brep,
+    f: FaceId,
+    distance: f64,
+    feature: &str,
+    name: impl Fn(CoedgeId, Vec3) -> String,
+) -> Result<Brep> {
+    let face = s.face(f);
+    let Surface::Plane(p) = &face.surface else {
+        return Err(Error::Unsupported(format!(
+            "pulling {} face straight",
+            face.surface.a_kind()
+        )));
+    };
+    let frame = Frame::new(
+        p.frame.origin,
+        if face.reversed { -p.frame.z } else { p.frame.z },
+        p.frame.x,
+    )?;
+    let base = extrusion_base(&frame, distance)?;
+    let to_base = Transform::translation(base.origin - frame.origin);
+    let mut vertices: HashMap<VertexId, usize> = HashMap::default();
+    let (mut placed, mut starts) = (Vec::new(), Vec::new());
+    for &lp in &face.loops {
+        let (mut segs, mut ids) = (Vec::new(), Vec::new());
+        for &c in &s.lp(lp).coedges {
+            let co = s.coedge(c);
+            let edge = s.edge(co.edge);
+            let Some(curve) = &edge.curve else { continue };
+            let next = vertices.len();
+            ids.push(*vertices.entry(s.coedge_start(c)).or_insert(next));
+            let mut segment = upright(curve, edge.range, !co.reversed, frame.z);
+            segment.curve = segment.curve.transformed(&to_base);
+            segs.push((segment, [name(c, frame.z)].into()));
+        }
+        placed.push(PlacedLoop { segs });
+        starts.push(ids);
+    }
+    let cap = placed.iter().enumerate();
+    let cap = cap.map(|(l, lp)| (0..lp.segs.len()).map(|i| (l, i)).collect());
+    let caps = [cap.collect()];
+    let (mut b, faces, _) = prism(
+        &base,
+        distance,
+        vertices.len(),
+        &placed,
+        &starts,
+        &caps,
+        feature,
+    );
+    b.pair_radial();
+    finish_in(ctx, in_shells(b, &faces))
+}
+
+/// A curve of a plane square to `n`, over a range and run along it or not, as an extrusion along
+/// `n` sweeps it: a circle turns about `n`.
+fn upright(curve: &Curve, range: (f64, f64), forward: bool, n: Vec3) -> PlacedSegment {
+    match curve {
+        Curve::Circle(c) if c.frame.z.dot(n) < 0.0 => PlacedSegment {
+            curve: Curve::Circle(Circle {
+                frame: Frame {
+                    y: -c.frame.y,
+                    z: -c.frame.z,
+                    ..c.frame
+                },
+                radius: c.radius,
+            }),
+            range: (-range.1, -range.0),
+            forward: !forward,
+        },
+        _ => PlacedSegment {
+            curve: curve.clone(),
+            range,
+            forward,
+        },
+    }
+}
+
+/// A shell for each piece of `faces` that hangs together, all in one solid.
+fn in_shells(mut b: Brep, faces: &[FaceId]) -> Brep {
+    let shells = sheets(&b, faces);
+    let outer = shells.len();
+    let shells: Vec<_> = shells.into_iter().map(|f| b.add_shell(f)).collect();
+    b.add_solid_of(shells, outer);
+    b
+}
+
+/// The faces of an extrusion over loops placed on `base`, without shells, and the side of each
+/// segment. `starts` is the point each segment starts at, of `points`, and `caps` the loops of each
+/// cap, by segments.
+fn prism(
+    base: &Frame,
+    distance: f64,
+    points: usize,
+    placed: &[PlacedLoop],
+    starts: &[Vec<usize>],
+    caps: &[Vec<Vec<(usize, usize)>>],
+    feature: &str,
+) -> (Brep, Vec<FaceId>, Vec<Vec<Side>>) {
+    let mut extrusion = ExtrusionBuilder::new(base.z, distance.abs(), points);
     let lift = extrusion.lift;
     let top = base.translated(lift.t);
     let (lo_name, hi_name) = if distance < 0.0 {
@@ -842,13 +976,12 @@ fn extrude_unchecked_in(
     } else {
         (FaceName::START, FaceName::END)
     };
-    let caps = cap_faces(&touching);
 
     let mut b = Brep::new();
     let mut faces = Vec::new();
-    for _ in &caps {
+    for _ in caps {
         faces.push(b.add_face(
-            Surface::Plane(Plane { frame: base }),
+            Surface::Plane(Plane { frame: *base }),
             true,
             [FaceName::new(feature, lo_name)],
         ));
@@ -858,13 +991,12 @@ fn extrude_unchecked_in(
             [FaceName::new(feature, hi_name)],
         ));
     }
-    let placed = place(&touching.profile, &base);
     let mut bottom_e: Vec<Vec<EdgeId>> = Vec::with_capacity(placed.len());
     let mut top_e: Vec<Vec<EdgeId>> = Vec::with_capacity(placed.len());
-    let mut side: Vec<Vec<(FaceId, CoedgeId, CoedgeId)>> = Vec::with_capacity(placed.len());
+    let mut side: Vec<Vec<Side>> = Vec::with_capacity(placed.len());
 
     for (l, lp) in placed.iter().enumerate() {
-        let walls = extrusion.extruded_walls(&mut b, lp, &touching.starts[l], feature, &mut faces);
+        let walls = extrusion.extruded_walls(&mut b, lp, &starts[l], feature, &mut faces);
         bottom_e.push(walls.bottom);
         top_e.push(walls.top);
         side.push(walls.sides);
@@ -876,7 +1008,7 @@ fn extrude_unchecked_in(
             .map(|&(l, i)| {
                 let s = &placed[l].segs[i].0;
                 let at = s.curve.eval(traversal(s).1);
-                coedge(bottom_e[l][i], s.forward, plane_pcurve(&base, &s.curve, at))
+                coedge(bottom_e[l][i], s.forward, plane_pcurve(base, &s.curve, at))
             })
             .collect()
     };
@@ -901,26 +1033,7 @@ fn extrude_unchecked_in(
             b.add_loop(faces[2 * f + 1], hi_loop(cycle));
         }
     }
-    // Where loops touch, the vertical edge there has four faces or more: each side face ending
-    // there pairs with the one its boundary runs on to, across the material between them, and
-    // lies beside the one counter-clockwise of it, across the empty wedge.
-    for (l, sides) in side.iter().enumerate() {
-        for (i, &(_, _, end)) in sides.iter().enumerate() {
-            let k = sides.len();
-            if touching.touch[touching.starts[l][(i + 1) % k]] {
-                let (nl, ni) = touching.next[l][i];
-                b.pair(end, side[nl][ni].1);
-            }
-        }
-    }
-    for &((l, i), (ol, oi)) in &touching.beside {
-        b.set_beside(side[l][i].2, side[ol][oi].1);
-    }
-    let shells = sheets(&b, &faces);
-    let outer = shells.len();
-    let shells: Vec<_> = shells.into_iter().map(|f| b.add_shell(f)).collect();
-    b.add_solid_of(shells, outer);
-    Ok(b)
+    (b, faces, side)
 }
 
 pub(crate) fn extrude_run(
@@ -941,6 +1054,9 @@ pub(crate) fn extrude_run(
     Ok(faces)
 }
 
+/// A side face, and its coedges on the vertical edges at its start and its end.
+type Side = (FaceId, CoedgeId, CoedgeId);
+
 struct ExtrusionBuilder {
     n: Vec3,
     h: f64,
@@ -953,8 +1069,7 @@ struct ExtrusionBuilder {
 struct Extruded {
     bottom: Vec<EdgeId>,
     top: Vec<EdgeId>,
-    // Each side face, and its coedges on the vertical edges at its start and its end.
-    sides: Vec<(FaceId, CoedgeId, CoedgeId)>,
+    sides: Vec<Side>,
 }
 
 impl ExtrusionBuilder {

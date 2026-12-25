@@ -58,8 +58,15 @@ fn unify_solid(ctx: &Ctx, b: &Brep) -> Result<Option<Brep>> {
     let (faces, pool, vtol, pieces) = sewing_parts(ctx, b)?;
     let n = faces.len();
     let partners = sew::pair_uses(&faces, &pieces)?;
-    let merged =
-        sew::merge_same_domain(ctx, faces, &pieces, &vtol, &partners, &Sampler::default())?;
+    let merged = sew::merge_same_domain(
+        ctx,
+        faces,
+        &pieces,
+        &vtol,
+        &partners,
+        &Sampler::default(),
+        false,
+    )?;
     if merged.len() == n {
         ctx.poll()?;
         return Ok(None);

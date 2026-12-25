@@ -35,6 +35,7 @@ mod offset_turned;
 mod parallel;
 mod parted;
 mod prolate;
+mod pull;
 mod rounded;
 pub(crate) mod tweak;
 pub(crate) mod twins;
@@ -43,6 +44,7 @@ pub use affine::{Affine, affine};
 use between::{Pairing, between};
 pub use delete::delete_faces;
 pub use parted::draft_parted;
+pub use pull::pull_faces;
 pub use rounded::shell_rounded;
 pub use tweak::{draft, draft_faces, move_faces, move_faces_by, offset_faces};
 

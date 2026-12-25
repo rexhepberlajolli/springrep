@@ -586,7 +586,8 @@ fn on_surface(s: &Surface, t: &Trim, within: f64) -> bool {
     })
 }
 
-/// Faces on one surface, facing one way, that share an edge become one face.
+/// Faces on one surface, facing one way, that share an edge become one face; with `by_name`, only
+/// those of the same names.
 pub(super) fn merge_same_domain(
     ctx: &Ctx,
     faces: Vec<OutFace>,
@@ -594,6 +595,7 @@ pub(super) fn merge_same_domain(
     vtol: &[f64],
     partners: &HashMap<Use, Use>,
     sampler: &Sampler,
+    by_name: bool,
 ) -> Result<Vec<OutFace>> {
     let n = faces.len();
     let mut parent: Vec<usize> = (0..n).collect();
@@ -659,6 +661,9 @@ pub(super) fn merge_same_domain(
     for (piece, x, y) in pairs {
         ctx.poll()?;
         let (f, g) = (x.0, y.0);
+        if by_name && faces[f].names != faces[g].names {
+            continue;
+        }
         if !same(f, g) || pieces[piece].curve.is_none() {
             continue;
         }
@@ -904,11 +909,19 @@ pub(crate) fn assemble_in(
     vtol: &[f64],
     pieces: &[PieceGeom],
 ) -> Result<Brep> {
-    assemble_checked(ctx, faces, pool, vtol, pieces, false, &Sampler::default())
+    assemble_checked(
+        ctx,
+        faces,
+        pool,
+        vtol,
+        pieces,
+        (false, false),
+        &Sampler::default(),
+    )
 }
 
 /// As [`assemble`], the faces' domains built with `sampler`, which built domains of the faces'
-/// trims before.
+/// trims before. With `by_name`, faces on one surface become one only where their names are the same.
 pub(crate) fn assemble_sampled(
     ctx: &Ctx,
     faces: Vec<OutFace>,
@@ -916,8 +929,9 @@ pub(crate) fn assemble_sampled(
     vtol: &[f64],
     pieces: &[PieceGeom],
     sampler: &Sampler,
+    by_name: bool,
 ) -> Result<Brep> {
-    assemble_checked(ctx, faces, pool, vtol, pieces, false, sampler)
+    assemble_checked(ctx, faces, pool, vtol, pieces, (false, by_name), sampler)
 }
 
 /// As [`assemble`], for a caller that builds the solid another way where this one is refused: an
@@ -934,7 +948,7 @@ pub(crate) fn assemble_or_refuse(
         pool,
         vtol,
         pieces,
-        true,
+        (true, false),
         &Sampler::default(),
     )
 }
@@ -945,7 +959,7 @@ fn assemble_checked(
     pool: &[Point3],
     vtol: &[f64],
     pieces: &[PieceGeom],
-    to_first: bool,
+    (to_first, by_name): (bool, bool),
     sampler: &Sampler,
 ) -> Result<Brep> {
     if faces.is_empty() {
@@ -956,7 +970,7 @@ fn assemble_checked(
     // Pair first: faces on one surface that meet only where pieces of the result touch must not
     // merge across the contact.
     let partners = pair_uses(&faces, pieces)?;
-    let mut faces = merge_same_domain(ctx, faces, pieces, vtol, &partners, sampler)?;
+    let mut faces = merge_same_domain(ctx, faces, pieces, vtol, &partners, sampler, by_name)?;
     let (partners, beside) = around_uses(&faces, pieces)?;
     check_uses(&faces, pieces, &partners)?;
     let n = faces.len();
@@ -1062,7 +1076,8 @@ fn assemble_checked(
                 .filter(|(i, _)| !flat[sheet_of[*i]])
                 .map(|(_, f)| f)
                 .collect();
-            return assemble_checked(ctx, kept, pool, vtol, pieces, false, sampler);
+            let how = (false, by_name);
+            return assemble_checked(ctx, kept, pool, vtol, pieces, how, sampler);
         }
         volumes
     };

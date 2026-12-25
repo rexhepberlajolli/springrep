@@ -1349,6 +1349,7 @@ pub(super) fn blend(
             cuts: cuts_along(&out, &tool, &every_crease),
             facts,
             contacts,
+            ..Default::default()
         };
         match boolean::boolean_known(ctx, &out, &tool, op, &known) {
             Ok(joined) => out = joined,

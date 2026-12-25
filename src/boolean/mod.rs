@@ -117,7 +117,7 @@ pub fn apart_groups(parts: &[&Brep]) -> Vec<Vec<usize>> {
 }
 
 /// One arena holding every solid of the operands named.
-fn gathered(parts: &[&Brep], group: &[usize]) -> Brep {
+pub(crate) fn gathered(parts: &[&Brep], group: &[usize]) -> Brep {
     let mut out = Brep::new();
     for &i in group {
         out.append(parts[i]);
@@ -204,12 +204,14 @@ type EdgeCrossing = (Point3, f64, usize, usize);
 
 /// What an operation knows by construction about how the two inputs meet: [`Facts`], the face
 /// pairs whose meeting it gives whole ([`FaceCut`]), and curves along which face pairs touch
-/// ([`Touching`]).
+/// ([`Touching`]). With `by_name`, faces of the result that lie on one surface become one only
+/// where their names are the same.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Known {
     pub facts: Facts,
     pub cuts: Vec<FaceCut>,
     pub contacts: Vec<Touching>,
+    pub by_name: bool,
 }
 
 /// [`boolean_in`], taking also the face pairs' meetings in `known`.
@@ -532,6 +534,7 @@ fn follow(known: &Known, a: Option<&Copied>, b: Option<&Copied>) -> Known {
         facts: Facts { on_face },
         cuts,
         contacts,
+        by_name: known.by_name,
     }
 }
 
@@ -1598,6 +1601,7 @@ impl<'a> Work<'a> {
             &self.vtol,
             &geoms,
             &self.sampler,
+            facts.by_name,
         )
     }
 
