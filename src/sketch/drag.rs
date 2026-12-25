@@ -2,9 +2,10 @@
 
 use super::{
     Curve, LIMIT, Pull, Sketch,
-    laws::{Law, Measure, vector},
+    laws::{Law, Measure, point, vector},
     model::{Model, Net, Size, Ties, good, squares, within},
     sparse::Row,
+    spline::Spline,
 };
 use crate::{Result, error::invalid, math::Vec2, tol};
 
@@ -26,17 +27,22 @@ const REACH: f64 = 10.0;
 const CLOSER: f64 = 1e-11;
 
 impl Pull {
-    fn to(&self) -> Vec2 {
-        match *self {
-            Pull::Point { to, .. } | Pull::Line { to, .. } | Pull::Rim { to, .. } => to,
+    fn to(mut self) -> Vec2 {
+        *self.place()
+    }
+
+    fn place(&mut self) -> &mut Vec2 {
+        match self {
+            Pull::Point { to, .. }
+            | Pull::Line { to, .. }
+            | Pull::Spline { to, .. }
+            | Pull::Rim { to, .. } => to,
         }
     }
 
     /// The same with the pointer elsewhere.
     fn moved(mut self, place: Vec2) -> Pull {
-        match &mut self {
-            Pull::Point { to, .. } | Pull::Line { to, .. } | Pull::Rim { to, .. } => *to = place,
-        }
+        *self.place() = place;
         self
     }
 
@@ -63,6 +69,19 @@ impl Pull {
                 }
                 _ => invalid(format!("{self:?} is not about a line")),
             },
+            Pull::Spline { spline: k, at, .. } if (0.0..=1.0).contains(&at) => {
+                let spline = sketch.curves.get(k).map(Spline::of).transpose()?.flatten();
+                let Some(spline) = spline else {
+                    return invalid(format!("{self:?} is not about a spline"));
+                };
+                // All of it goes along.
+                let curve = spline.curve(|p| point(x, p))?;
+                let (from, end) = curve.domain();
+                let held = curve.eval(from + (end - from) * at);
+                let step = to - Vec2::new(held.x, held.y);
+                let points = spline.points.iter();
+                Ok(points.flat_map(|&p| place(p, point(x, p) + step)).collect())
+            }
             Pull::Rim { curve: k, .. } => match curve(k) {
                 Some((&(Curve::Circle { centre, .. } | Curve::Arc { centre, .. }), &Some(r))) => {
                     let parts = vec![

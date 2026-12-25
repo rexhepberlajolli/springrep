@@ -220,9 +220,9 @@ unknown of its own (Markowitz's order): what is left without one is a sum of oth
 if it is also true after the sketch has moved a little without it. When not all rules can be true,
 they are taken one after another, and the one that cannot join is reported with the few that it cannot
 be true with: those its slope is a sum of, and those that are broken without it, less each that is not
-needed. `sketch::drag` pulls a point, a line or a rim towards a pointer, far more weakly than the laws
-and far more strongly than the rest stays where it is, makes the laws true again after each step, and
-takes no step that is not nearer.
+needed. `sketch::drag` pulls a point, a line, a spline or a rim towards a pointer, far more weakly
+than the laws and far more strongly than the rest stays where it is, makes the laws true again after
+each step, and takes no step that is not nearer.
 
 A periodic B-spline of any degree up to 3 is made from its knots and control points
 (`BSpline::periodic`, the first `p` points repeated after the rest and the knots a period apart at

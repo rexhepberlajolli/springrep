@@ -209,6 +209,13 @@ pub enum Pull {
         at: f64,
         to: Vec2,
     },
+    /// A spline, by the place `at` of the way along it as its [`Sketch::segment`] counts, 0 to 1. It
+    /// goes along as it is, as far as the rules allow.
+    Spline {
+        spline: usize,
+        at: f64,
+        to: Vec2,
+    },
     /// A circle or an arc by its rim: its radius changes, and only where that cannot, its centre.
     /// By its centre it is a point.
     Rim {

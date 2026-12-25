@@ -677,7 +677,7 @@ fn a_line_is_dragged_round_a_closed_spline() {
 }
 
 #[test]
-fn a_point_is_dragged_along_a_spline() {
+fn a_spline_is_dragged_by_a_point_on_it_and_by_the_place_it_is_held_at() {
     // Along the hill, as near to the pointer as it goes, and no further than the end.
     let s = solved(&hill(&[(3.0, 5.0)], &[]).with(&[Rule::Coincident(P(3), C(0))])).sketch;
     let there = drag_point(&s, 3, (10.0, 30.0));
@@ -698,6 +698,26 @@ fn a_point_is_dragged_along_a_spline() {
     let flat = solved(&flat.with(&[Rule::Tangent(C(0), C(1)), length(C(1), 100.0)])).sketch;
     let to = flat.points[4] + v(0.0, 0.5);
     assert!(drag_point(&flat, 4, (to.x, to.y)).points[4].dist(to) < 1e-6);
+    // The whole of one goes along.
+    let points = [(0.0, 0.0), (30.0, 25.0), (70.0, 20.0), (100.0, 5.0)];
+    for spline in [fit(&[0, 1, 2, 3]), control(&[0, 1, 2, 3, 0])] {
+        let s = sketch(&points, 0, &[spline]);
+        let held = look(&s, 0, 0.3).0;
+        let pull = |to| Pull::Spline {
+            spline: 0,
+            at: 0.3,
+            to,
+        };
+        let out = drag(&s, &pull(held + v(12.0, -7.0))).unwrap();
+        for (p, q) in out.points.iter().zip(&s.points) {
+            assert!(p.dist(*q + v(12.0, -7.0)) < 1e-6, "{out:?}");
+        }
+        // One end stays, and the place still gets there.
+        let held_end = s.with(&[Rule::Fix(P(3))]);
+        let out = drag(&held_end, &pull(held + v(12.0, -7.0))).unwrap();
+        assert_eq!(out.points[3], s.points[3]);
+        assert!(out.points[0].dist(v(12.0, -7.0)) < 1e-3, "{out:?}");
+    }
 }
 
 #[test]
@@ -780,4 +800,9 @@ fn splines_that_mean_nothing_are_refused() {
     let mut more = s.clone();
     more.curves.push(fit(&[0, 1, 2, 3]));
     refused(&more.with(&[mirrored(C(0), C(7))]));
+    let to = v(1.0, 1.0);
+    for (spline, at) in [(2, 0.5), (0, 1.5), (0, f64::NAN), (9, 0.5)] {
+        let pull = Pull::Spline { spline, at, to };
+        assert!(drag(&s, &pull).is_err(), "{pull:?}");
+    }
 }
