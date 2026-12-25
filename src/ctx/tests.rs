@@ -13,6 +13,7 @@ use crate::{
     primitive,
     profile::{NamedSegment, Profile, Segment},
     sheet::Corners,
+    sketch::{Curve, Item, Rule, Sketch},
     sweep::Motion,
     sweep::extrude,
     topo::{Brep, FaceId},
@@ -573,6 +574,33 @@ fn areas_canceled_at_any_poll_are_canceled_or_the_plain_areas() {
     };
     let curves = [spline(6.0), spline(7.0), circle].map(|s| NamedSegment::new(s, "c"));
     canceled_anywhere("areas", |ctx| super::profile::areas(ctx, &curves));
+}
+
+#[test]
+fn a_sketch_canceled_at_any_poll_is_canceled_or_the_plain_sketch() {
+    let length = |curve: usize, value: f64| Rule::Distance {
+        a: Item::Curve(curve),
+        b: None,
+        along: None,
+        value,
+    };
+    let points = [(0.0, 0.0), (30.0, 5.0), (28.0, 40.0), (3.0, 33.0)];
+    let sketch = Sketch {
+        points: points.map(|(x, y)| Vec2::new(x, y)).to_vec(),
+        still: vec![0],
+        curves: (0..4)
+            .map(|k| Curve::Line {
+                from: k,
+                to: (k + 1) % 4,
+            })
+            .collect(),
+        rules: (0..4).map(|k| length(k, 30.0 + k as f64)).collect(),
+    };
+    canceled_anywhere("solve", |ctx| super::sketch::solve(ctx, &sketch));
+    // One that has to be taken apart to tell what is in the way.
+    let mut torn = sketch.clone();
+    torn.rules.push(length(0, 60.0));
+    canceled_anywhere("conflict", |ctx| super::sketch::solve(ctx, &torn));
 }
 
 #[test]

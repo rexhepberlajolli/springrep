@@ -187,6 +187,23 @@ knows the curves round it and the side of each it lies on. `Areas::joined` walks
 once, over the edges they share, and gives one profile for each set connected along edges. The work
 is counted, not timed, and input past a fixed amount is refused, the same everywhere.
 
+A sketch of points, lines, circles and arcs can be held by rules (`sketch`): each rule is one or more
+laws, sums of measures such as a length or how far a point is beside a line, each with its slopes.
+`sketch::solve` moves the numbers of the sketch, two for each point and a radius for each circle and
+arc, the shortest way to where all laws are true, by Levenberg and Marquardt's damped least squares.
+Numbers that a law makes one are one unknown, and the laws fall apart into sets with no unknown in
+common. The normal equations of a set are factored sparse, in an order of least degree, so a set of
+200 connected curves takes about a millisecond. Where two curves touch at a point that is on both, the
+law is that the radius there is square to the other curve: the distance from the centre has no slope
+there. Angles are the swing of a line's end, twice the sine of half the angle, which grows up to the
+opposite direction, so that no rule is met the wrong way round. No step turns a line back on itself,
+takes a radius to nothing or an arc past its ends, and one that nearly would is taken again with those
+sizes kept.
+
+When not all rules can be true, they are taken one after another, and the one that cannot join is
+reported with the few that it cannot be true with: those its slope is a sum of (the slopes reduced by
+one another in Markowitz's order), and those that are broken without it, less each that is not needed.
+
 A periodic B-spline of any degree up to 3 is made from its knots and control points
 (`BSpline::periodic`, the first `p` points repeated after the rest and the knots a period apart at
 both ends) or from a control polygon alone (`BSpline::periodic_uniform`, one unit knot span to each
@@ -3364,6 +3381,7 @@ its way in from face to face, which only sampling the whole body on every call w
 | `geom/`       | Curves and surfaces                                                       |
 | `topo/`       | The arena, builders, names, pcurves, facts, tolerances, similarities      |
 | `profile`     | Planar sketch profiles, point lists, regions combined, areas of curves    |
+| `sketch`      | Points, lines, circles and arcs held by rules: solved, explained          |
 | `primitive`   | Block, cylinder, sphere, ellipsoid, torus, cone; a height-field block     |
 | `sweep`       | Profiles extruded, turned, along legs, a helix or a curve; moving solids  |
 | `loft`        | Solids skinned through planar sections                                    |
@@ -3415,6 +3433,8 @@ The papers this document and the source cite by author and year.
   1990, pp. 83–99 and 101–127.
 - **Farin 2002.** G. Farin, _Curves and Surfaces for CAGD: A Practical Guide_, 5th ed., Morgan
   Kaufmann, 2002.
+- **George and Liu 1989.** A. George and J. W. H. Liu, "The evolution of the minimum degree ordering
+  algorithm", _SIAM Review_ 31(1), 1989, pp. 1–19.
 - **Gordon 1969.** W. J. Gordon, "Spline-blended surface interpolation through curve networks",
   _Journal of Mathematics and Mechanics_ 18(10), 1969, pp. 931–952.
 - **Gregory 1974.** J. A. Gregory, "Smooth interpolation without twist constraints", in R. E.
@@ -3422,6 +3442,8 @@ The papers this document and the source cite by author and year.
 - **Hartmann 2001.** E. Hartmann, "Parametric Gⁿ blending of curves and surfaces", _The Visual
   Computer_ 17, 2001, pp. 1–13. The source of the word "thumbweight" for a blend section's shape
   parameter.
+- **Hestenes 1969.** M. R. Hestenes, "Multiplier and gradient methods", _Journal of Optimization Theory
+  and Applications_ 4(5), 1969, pp. 303–320.
 - **Ilies and Shapiro 1999.** H. T. Ilieş and V. Shapiro, "The dual of sweep", _Computer-Aided
   Design_ 31(3), 1999, pp. 185–201.
 - **Jackson 1995.** D. J. Jackson, "Boundary representation modelling with local tolerances",
@@ -3429,10 +3451,17 @@ The papers this document and the source cite by author and year.
   1995, pp. 247–253.
 - **Kronrod 1965.** A. S. Kronrod, _Nodes and Weights of Quadrature Formulas_, Consultants
   Bureau, 1965.
+- **Levenberg 1944.** K. Levenberg, "A method for the solution of certain non-linear problems in least
+  squares", _Quarterly of Applied Mathematics_ 2(2), 1944, pp. 164–168.
 - **Lorensen and Cline 1987.** W. E. Lorensen and H. E. Cline, "Marching cubes: a high resolution 3D
   surface construction algorithm", _Computer Graphics_ 21(4) (SIGGRAPH '87), 1987, pp. 163–169.
 - **Maekawa 1999.** T. Maekawa, "An overview of offset curves and surfaces", _Computer-Aided
   Design_ 31(3), 1999, pp. 165–173.
+- **Markowitz 1957.** H. M. Markowitz, "The elimination form of the inverse and its application to linear
+  programming", _Management Science_ 3(3), 1957, pp. 255–269.
+- **Marquardt 1963.** D. W. Marquardt, "An algorithm for least-squares estimation of nonlinear
+  parameters", _Journal of the Society for Industrial and Applied Mathematics_ 11(2), 1963,
+  pp. 431–441.
 - **Martin and Stephenson 1990.** R. R. Martin and P. C. Stephenson, "Sweeping of three-dimensional
   objects", _Computer-Aided Design_ 22(4), 1990, pp. 223–234.
 - **Nocedal and Wright 2006.** J. Nocedal and S. J. Wright, _Numerical Optimization_, 2nd ed.,

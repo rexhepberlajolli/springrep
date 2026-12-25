@@ -1,0 +1,520 @@
+//! Finding numbers near those of a sketch for which its laws are true.
+
+use std::cell::Cell;
+
+use super::{
+    Curve, LIMIT, NOTHING, Rule, Sketch,
+    laws::{Law, Laws, Measure, Span, Tie, Var, point, vector},
+    sparse::{Plan, Row},
+};
+use crate::{Error, Result, ctx::Ctx};
+
+/// How much work one call does at most, about one for each multiplication, so that a sketch made to
+/// be slow is refused, the same one everywhere, and not after a time.
+const MOST_WORK: u64 = 3_000_000_000;
+
+/// A law that rounding keeps from coming nearer to true is true within this many times [`good`].
+const ROUND: f64 = 100.0;
+
+/// How strongly a step stays where it is, against 1 for the laws: enough to choose the shortest of
+/// the steps that make them true.
+const STAY: f64 = 1e-7;
+
+/// How strongly a size that would be crushed stays what it is: far below the laws, but at least
+/// this many times as strongly as a step stays where it is, or it would be the cheapest to change.
+const KEEP: f64 = 1e-4;
+const KEEP_TIMES: f64 = 100.0;
+
+/// The most steps towards one set of laws.
+const MOST_STEPS: usize = 100;
+
+/// Something a curve has to have, or it is no longer what was drawn.
+pub(super) enum Size {
+    /// A length, that turns by less than a right angle in one step.
+    Line(Span),
+    Radius(Var),
+    /// The centre and ends of an arc, which goes neither to nothing nor past a whole turn.
+    Sweep(usize, Span),
+}
+
+impl Size {
+    /// What is left of it at `y`, coming from `x`: at most 0 when it turned inside out.
+    pub(super) fn left(&self, x: &[f64], y: &[f64]) -> f64 {
+        match *self {
+            Size::Line(span) => {
+                let new = vector(y, span);
+                new.norm().copysign(new.dot(vector(x, span)))
+            }
+            Size::Radius(v) => y[v],
+            Size::Sweep(c, (from, to)) => {
+                let turn = |x: &[f64]| {
+                    let (a, b) = (point(x, from) - point(x, c), point(x, to) - point(x, c));
+                    let size = a.norm() * b.norm();
+                    (a.dot(b) / size, a.cross(b))
+                };
+                let ((cos, sin), (cos_now, sin_now)) = (turn(x), turn(y));
+                match sin * sin_now < 0.0 && cos + cos_now > 0.0 {
+                    true => 0.0,
+                    false => vector(y, (from, to)).norm(),
+                }
+            }
+        }
+    }
+
+    /// Whether anything in `net` changes it.
+    fn is_in(&self, net: &Net) -> bool {
+        let moves = |v: usize| net.place[v] != usize::MAX;
+        let point = |p: usize| moves(2 * p) || moves(2 * p + 1);
+        match *self {
+            Size::Line((a, b)) => point(a) || point(b),
+            Size::Radius(v) => moves(v),
+            Size::Sweep(c, (a, b)) => point(c) || point(a) || point(b),
+        }
+    }
+
+    /// The law that keeps it at `value`.
+    pub(super) fn held(&self, value: f64) -> Law {
+        let measure = match *self {
+            Size::Line(span) | Size::Sweep(_, span) => Measure::Length(span),
+            Size::Radius(v) => Measure::Number(v),
+        };
+        Law::new(vec![(1.0, measure)], value)
+    }
+}
+
+/// A sketch with its laws.
+pub(super) struct Model<'a> {
+    pub(super) ctx: &'a Ctx,
+    left: Cell<u64>,
+    /// Its numbers as it came.
+    pub(super) start: Vec<f64>,
+    pub(super) radii: Vec<Option<Var>>,
+    /// What holds whatever the rules.
+    pub(super) own: Vec<Law>,
+    /// The laws of each rule.
+    pub(super) rules: Vec<Vec<Law>>,
+    /// For a rule that makes a line level or upright, the law that turns it there.
+    turning: Vec<Option<Law>>,
+    pub(super) sizes: Vec<Size>,
+}
+
+impl<'a> Model<'a> {
+    pub(super) fn new(ctx: &'a Ctx, sketch: &Sketch) -> Result<Model<'a>> {
+        let laws = Laws::new(sketch)?;
+        let rules: Vec<Vec<Law>> = sketch
+            .rules
+            .iter()
+            .map(|r| laws.of(r))
+            .collect::<Result<_>>()?;
+        let mut sizes = Vec::new();
+        for (curve, radius) in sketch.curves.iter().zip(&laws.radii) {
+            match *curve {
+                Curve::Line { from, to } => sizes.push(Size::Line((from, to))),
+                Curve::Arc { centre, from, to } => sizes.push(Size::Sweep(centre, (from, to))),
+                Curve::Circle { .. } => (),
+            }
+            sizes.extend(radius.map(Size::Radius));
+        }
+        // Two circles that touch have two centres, or they would be one circle.
+        for (rule, laws_of) in sketch.rules.iter().zip(&rules) {
+            if let (Rule::Tangent(..), [law]) = (rule, &laws_of[..])
+                && let [(_, Measure::Length(span)), ..] = law.parts[..]
+                && vector(&laws.start, span).norm() > NOTHING
+            {
+                sizes.push(Size::Line(span));
+            }
+        }
+        Ok(Model {
+            ctx,
+            left: Cell::new(MOST_WORK),
+            own: laws.own(),
+            rules,
+            turning: sketch.rules.iter().map(|r| laws.turning(r)).collect(),
+            sizes,
+            radii: laws.radii,
+            start: laws.start,
+        })
+    }
+
+    pub(super) fn spend(&self, amount: usize) -> Result<()> {
+        self.ctx.poll()?;
+        match self.left.get().checked_sub(amount as u64) {
+            Some(left) => {
+                self.left.set(left);
+                Ok(())
+            }
+            None => Err(Error::Unsupported("a sketch with so many rules".into())),
+        }
+    }
+
+    /// Whether the rule is true at `x`.
+    pub(super) fn holds(&self, rule: usize, x: &[f64]) -> bool {
+        self.off(rule, x) <= ROUND * good(x)
+    }
+
+    pub(super) fn off(&self, rule: usize, x: &[f64]) -> f64 {
+        self.rules[rule].iter().fold(0.0, |m, l| l.off(x).max(m))
+    }
+
+    /// The numbers near `x` for which the rules `on` are true, or `None` where none were found.
+    pub(super) fn attempt(&self, x: &[f64], on: &[usize]) -> Result<Option<Vec<f64>>> {
+        let mut x = x.to_vec();
+        // Numbers that are to be one become one only once they are nearly so. Until then the law
+        // that says it is one of many, or a curve could be crushed at once.
+        for all in [false, true] {
+            let (ties, open, waiting) = self.gather(&x, on, all);
+            self.spend(200 * (x.len() + open.len()))?;
+            ties.apply(&mut x);
+            for laws in ties.groups(&open) {
+                if laws.iter().all(|l| l.off(&x) <= good(&x)) {
+                    continue;
+                }
+                self.spend(1000 * laws.len() + 50 * x.len())?;
+                if !self.relax(&Net::new(laws, &ties, &x), &mut x)? {
+                    return Ok(None);
+                }
+            }
+            if !waiting {
+                break;
+            }
+        }
+        let sound = within(&x) && self.sizes.iter().all(|s| s.left(&x, &x) > NOTHING);
+        Ok(sound.then_some(x))
+    }
+
+    /// The numbers that are one or known by the rules `on`, and the laws that say more than that.
+    /// Unless for `all`, those that are not nearly so yet are laws too, and then the last is true.
+    pub(super) fn gather(&self, x: &[f64], on: &[usize], all: bool) -> (Ties, Vec<&Law>, bool) {
+        let mut ties = Ties::new(x.len());
+        let mut open: Vec<&Law> = Vec::new();
+        let mut waiting = false;
+        let rules = on.iter().map(|&r| (&self.rules[r], &self.turning[r]));
+        for (laws, turning) in [(&self.own, &None)].into_iter().chain(rules) {
+            for law in laws {
+                match law.tie() {
+                    Some(tie) if all || law.off(x) <= 1e-6 => {
+                        if !ties.add(&tie) {
+                            open.push(law);
+                        }
+                    }
+                    Some(_) => {
+                        waiting = true;
+                        open.push(turning.as_ref().unwrap_or(law));
+                    }
+                    None => open.push(law),
+                }
+            }
+        }
+        (ties, open, waiting)
+    }
+
+    /// The sizes that `net` can change.
+    pub(super) fn sizes_in(&self, net: &Net) -> Vec<usize> {
+        (0..self.sizes.len())
+            .filter(|&k| self.sizes[k].is_in(net))
+            .collect()
+    }
+
+    /// Those of `sizes` that turned inside out from `x` to `y`, or have less left than `least` makes of
+    /// what they had.
+    pub(super) fn crushed(
+        &self,
+        sizes: &[usize],
+        x: &[f64],
+        y: &[f64],
+        least: impl Fn(usize, f64) -> f64,
+    ) -> Vec<usize> {
+        let fails = |&k: &usize| {
+            let left = self.sizes[k].left(x, y);
+            !(left > 0.0 && left >= least(k, self.sizes[k].left(x, x)))
+        };
+        sizes.iter().copied().filter(fails).collect()
+    }
+
+    /// Moves `x` by the shortest steps to where the laws of `net` are true (Levenberg and
+    /// Marquardt's damped least squares), and says whether it got there. A size that would lose more
+    /// than nine tenths on the way is kept in a second try, as far as the laws leave a choice.
+    pub(super) fn relax(&self, net: &Net, x: &mut Vec<f64>) -> Result<bool> {
+        let enough = good(x);
+        let (mut gaps, mut rows) = net.read(x);
+        let (mut damping, mut slow) = (STAY, 0);
+        let start = x.clone();
+        let tenth = |k: usize, _| 0.1 * self.sizes[k].left(&start, &start);
+        let sizes = self.sizes_in(net);
+        let (mut firm, mut kept) = (None, Vec::new());
+        for _ in 0..MOST_STEPS {
+            let most = gaps.iter().fold(0.0, |m: f64, g| m.max(g.abs()));
+            if most <= enough {
+                return Ok(true);
+            }
+            let net = firm.as_ref().unwrap_or(net);
+            self.spend(net.cost() + 20 * x.len())?;
+            let mut step = net.against(&rows, &gaps);
+            net.factor(&rows, damping).solve(&mut step);
+            let y = net.moved(x, &step);
+            let lost = self.crushed(&sizes, x, &y, tenth).into_iter();
+            let lost: Vec<usize> = lost.filter(|k| !kept.contains(k)).collect();
+            if !lost.is_empty() {
+                self.spend(net.cost() + 50 * x.len())?;
+                kept.extend(lost);
+                let keep = kept.iter().map(|&k| self.sizes[k].held(0.0)).collect();
+                let new = Net::keeping(net.laws.clone(), keep, net.ties, x);
+                x.copy_from_slice(&start);
+                (gaps, rows) = new.read(x);
+                (damping, slow, firm) = (STAY, 0, Some(new));
+                continue;
+            }
+            let (new_gaps, new_rows) = net.read(&y);
+            let (old, new) = (squares(&gaps), squares(&new_gaps));
+            if new < old && self.crushed(&sizes, x, &y, |_, _| 0.0).is_empty() {
+                // How much of what the slopes promised came true.
+                let promised = old - squares(&net.ahead(&rows, &gaps, &step));
+                damping = match (old - new) / promised {
+                    r if r > 0.75 => (damping * 0.1).max(STAY),
+                    r if r > 0.25 => damping,
+                    _ => (damping * 4.0).max(1e-4),
+                };
+                (*x, gaps, rows) = (y, new_gaps, new_rows);
+                slow = if new > 0.99 * old { slow + 1 } else { 0 };
+            } else {
+                damping = (damping * 6.0).max(1e-4);
+            }
+            if damping > 1e6 || slow > 5 || (most <= ROUND * enough && damping > 1e-3) {
+                break;
+            }
+        }
+        Ok(gaps.iter().all(|g| g.abs() <= ROUND * enough))
+    }
+}
+
+/// Whether no number is past the limit.
+pub(super) fn within(x: &[f64]) -> bool {
+    x.iter().all(|v| v.abs() <= LIMIT)
+}
+
+/// What rounding leaves of a law that is true at `x`, in mm.
+pub(super) fn good(x: &[f64]) -> f64 {
+    1e-12 + 4e-15 * x.iter().fold(0.0, |m: f64, v| m.max(v.abs()))
+}
+
+pub(super) fn squares(v: &[f64]) -> f64 {
+    v.iter().map(|g| g * g).sum()
+}
+
+/// Which numbers are one, and which are known.
+pub(super) struct Ties {
+    /// For each number another it is the same as; itself for one of each set.
+    same: Vec<usize>,
+    known: Vec<Option<f64>>,
+}
+
+impl Ties {
+    fn new(n: usize) -> Ties {
+        Ties {
+            same: (0..n).collect(),
+            known: vec![None; n],
+        }
+    }
+
+    /// The one that stands for all that are the same as `v`.
+    fn root(&self, mut v: usize) -> usize {
+        while self.same[v] != v {
+            v = self.same[v];
+        }
+        v
+    }
+
+    /// Adds a tie, unless it says of a number that is known that it is another.
+    fn add(&mut self, tie: &Tie) -> bool {
+        let (a, b, value) = match *tie {
+            Tie::Known(a, value) => (self.root(a), self.root(a), Some(value)),
+            Tie::Same(a, b) => (self.root(a), self.root(b), self.known[self.root(b)]),
+        };
+        match (self.known[a], value) {
+            (Some(v), Some(w)) if v != w => return false,
+            (None, _) => self.known[a] = value,
+            _ => (),
+        }
+        self.same[b] = a;
+        true
+    }
+
+    /// Gives all that are the same the value that is known, or else their mean.
+    fn apply(&self, x: &mut [f64]) {
+        let mut sums = vec![(0.0, 0.0); x.len()];
+        for v in 0..x.len() {
+            let root = self.root(v);
+            sums[root].0 += x[v] - x[root];
+            sums[root].1 += 1.0;
+        }
+        let one: Vec<f64> = (0..x.len())
+            .map(|v| {
+                let root = self.root(v);
+                self.known[root].unwrap_or(x[root] + sums[root].0 / sums[root].1)
+            })
+            .collect();
+        x.copy_from_slice(&one);
+    }
+
+    /// The numbers that a law can change, each by the one that stands for it.
+    fn free<'l>(&'l self, law: &Law, x: &[f64]) -> impl Iterator<Item = usize> + use<'l> {
+        let mut all = Vec::new();
+        law.read(x, |v, _| all.push(v));
+        all.into_iter()
+            .map(|v| self.root(v))
+            .filter(|&v| self.known[v].is_none())
+    }
+
+    /// The laws in sets that have no number in common.
+    pub(super) fn groups<'l>(&self, laws: &[&'l Law]) -> Vec<Vec<&'l Law>> {
+        let mut sets = Ties::new(self.same.len());
+        let x = vec![0.0; self.same.len()];
+        let first: Vec<Option<usize>> = laws
+            .iter()
+            .map(|law| {
+                let mut free = self.free(law, &x);
+                let first = free.next()?;
+                free.for_each(|v| _ = sets.add(&Tie::Same(first, v)));
+                Some(first)
+            })
+            .collect();
+        let mut group = vec![usize::MAX; self.same.len()];
+        let mut out: Vec<Vec<&Law>> = Vec::new();
+        for (law, first) in laws.iter().zip(first) {
+            let Some(first) = first else {
+                out.push(vec![law]);
+                continue;
+            };
+            let root = sets.root(first);
+            if group[root] == usize::MAX {
+                group[root] = out.len();
+                out.push(Vec::new());
+            }
+            out[group[root]].push(law);
+        }
+        out
+    }
+}
+
+/// Some laws, and the numbers they can change.
+pub(super) struct Net<'l> {
+    laws: Vec<&'l Law>,
+    /// Laws whose measure stays what it is where the others leave a choice.
+    kept: Vec<Law>,
+    ties: &'l Ties,
+    /// Where in the plan each number of the sketch is, and `usize::MAX` for one that stays.
+    place: Vec<usize>,
+    /// By place, how many numbers of the sketch it is.
+    weight: Vec<f64>,
+    plan: Plan,
+}
+
+impl<'l> Net<'l> {
+    pub(super) fn new(laws: Vec<&'l Law>, ties: &'l Ties, x: &[f64]) -> Net<'l> {
+        Net::keeping(laws, Vec::new(), ties, x)
+    }
+
+    fn keeping(laws: Vec<&'l Law>, kept: Vec<Law>, ties: &'l Ties, x: &[f64]) -> Net<'l> {
+        let mut index = vec![usize::MAX; x.len()];
+        let mut n = 0;
+        for v in laws.iter().flat_map(|law| ties.free(law, x)) {
+            if index[v] == usize::MAX {
+                index[v] = n;
+                n += 1;
+            }
+        }
+        // What is kept adds no numbers: those are for other laws to say.
+        let row = |law: &Law| {
+            let row = ties.free(law, x).map(|v| index[v]);
+            let mut row: Vec<usize> = row.filter(|&k| k != usize::MAX).collect();
+            row.sort_unstable();
+            row.dedup();
+            row
+        };
+        let every = laws.iter().copied().chain(&kept);
+        let rows: Vec<Vec<usize>> = every.map(row).collect();
+        let plan = Plan::new(n, &rows);
+        let mut weight = vec![0.0; n];
+        let place = (0..x.len())
+            .map(|v| match index[ties.root(v)] {
+                usize::MAX => usize::MAX,
+                k => {
+                    weight[plan.place[k]] += 1.0;
+                    plan.place[k]
+                }
+            })
+            .collect();
+        Net {
+            laws,
+            kept,
+            ties,
+            place,
+            weight,
+            plan,
+        }
+    }
+
+    /// About how many multiplications a step takes.
+    pub(super) fn cost(&self) -> usize {
+        self.plan.cost() + 400 * self.laws.len()
+    }
+
+    /// How far each law is from true at `x`, and its slope along each place. The slopes of what is
+    /// kept follow.
+    pub(super) fn read(&self, x: &[f64]) -> (Vec<f64>, Vec<Row>) {
+        let read = |law: &Law| {
+            let mut row = Row::with_capacity(10);
+            let gap = law.read(x, |v, g| {
+                let place = self.place[v];
+                if place == usize::MAX {
+                    return;
+                }
+                match row.iter_mut().find(|e| e.0 == place) {
+                    Some(e) => e.1 += g,
+                    None => row.push((place, g)),
+                }
+            });
+            row.sort_unstable_by_key(|e| e.0);
+            (gap, row)
+        };
+        let (gaps, mut rows): (_, Vec<Row>) = self.laws.iter().map(|law| read(law)).unzip();
+        rows.extend(self.kept.iter().map(|law| read(law).1));
+        (gaps, rows)
+    }
+
+    /// `−Jᵀ·gaps`.
+    pub(super) fn against(&self, rows: &[Row], gaps: &[f64]) -> Vec<f64> {
+        let mut out = vec![0.0; self.weight.len()];
+        for (row, gap) in rows.iter().zip(gaps) {
+            for &(k, g) in row {
+                out[k] -= g * gap;
+            }
+        }
+        out
+    }
+
+    /// What the slopes say is left of `gaps` after `step`.
+    pub(super) fn ahead(&self, rows: &[Row], gaps: &[f64], step: &[f64]) -> Vec<f64> {
+        let along = |row: &Row| row.iter().map(|&(k, g)| g * step[k]).sum::<f64>();
+        let both = rows.iter().zip(gaps);
+        both.map(|(row, gap)| gap + along(row)).collect()
+    }
+
+    pub(super) fn factor(&self, rows: &[Row], damping: f64) -> super::sparse::Factor<'_> {
+        let extra: Vec<f64> = self.weight.iter().map(|w| w * damping).collect();
+        if self.kept.is_empty() {
+            return self.plan.factor(rows, &extra);
+        }
+        let keep = KEEP.max(KEEP_TIMES * damping).sqrt();
+        let mut rows = rows.to_vec();
+        for e in rows[self.laws.len()..].iter_mut().flatten() {
+            e.1 *= keep;
+        }
+        self.plan.factor(&rows, &extra)
+    }
+
+    pub(super) fn moved(&self, x: &[f64], step: &[f64]) -> Vec<f64> {
+        let by = |k: usize| if k == usize::MAX { 0.0 } else { step[k] };
+        x.iter().zip(&self.place).map(|(v, &k)| v + by(k)).collect()
+    }
+}
