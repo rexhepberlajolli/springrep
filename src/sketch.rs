@@ -296,8 +296,10 @@ pub(crate) fn solve_in(ctx: &Ctx, sketch: &Sketch) -> Result<Outcome> {
 }
 
 /// Moves `sketch`, whose rules are true, so that what `pull` holds is as near to the pointer as the
-/// rules allow, and the rest where it was as far as that leaves it. No curve goes to nothing or
-/// inside out on the way: one that would stops at [`tol::RESOLVED`](crate::tol::RESOLVED).
+/// rules allow, and the rest where it was as far as that leaves it. A line whose end is dragged past
+/// the other one turns over, with all that turn over with it. No other curve goes to nothing or
+/// inside out: one that would stops at [`tol::RESOLVED`](crate::tol::RESOLVED), as does a line of
+/// which a rule says which way it goes, and pushes nothing along.
 ///
 /// Refuses what [`solve`] refuses, and a sketch whose rules are not true and cannot be made so.
 pub fn drag(sketch: &Sketch, pull: &Pull) -> Result<Sketch> {

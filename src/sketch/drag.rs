@@ -4,10 +4,11 @@ use super::{
     Curve, LIMIT, Pull, Sketch,
     laws::{Law, Measure, point, vector},
     model::{Model, Net, Size, TURN, Ties, good, squares, within},
+    placed,
     sparse::Row,
     spline::Spline,
 };
-use crate::{Result, error::invalid, math::Vec2, tol};
+use crate::{Error, Result, error::invalid, math::Vec2, tol};
 
 /// How strongly the pointer pulls, against 1 for the laws, and how strongly everything else stays
 /// where it is. The laws are true to the end whatever these are, so what matters is that the pull
@@ -27,23 +28,13 @@ const REACH: f64 = 10.0;
 const CLOSER: f64 = 1e-11;
 
 impl Pull {
-    fn to(mut self) -> Vec2 {
-        *self.place()
-    }
-
-    fn place(&mut self) -> &mut Vec2 {
-        match self {
+    fn to(&self) -> Vec2 {
+        match *self {
             Pull::Point { to, .. }
             | Pull::Line { to, .. }
             | Pull::Spline { to, .. }
             | Pull::Rim { to, .. } => to,
         }
-    }
-
-    /// The same with the pointer elsewhere.
-    fn moved(mut self, place: Vec2) -> Pull {
-        *self.place() = place;
-        self
     }
 
     /// The laws that would be true with the pointer reached.
@@ -97,12 +88,15 @@ impl Pull {
     }
 }
 
+/// An end that moved less than this, in mm, while something else was pulled goes back.
+const SLIP: f64 = 1.0;
+
 /// A pointer being followed.
 struct Chase<'a> {
     model: &'a Model<'a>,
     ties: &'a Ties,
     laws: &'a [&'a Law],
-    pulls: Vec<Law>,
+    pulls: &'a [Law],
 }
 
 impl Model<'_> {
@@ -126,51 +120,116 @@ impl Model<'_> {
             let stay = centre.map(|v| Law::new(vec![(1.0, Measure::Number(v))], x[v]));
             let laws: Vec<&Law> = laws.iter().copied().chain(&stay).collect();
             x = self
-                .chase(&ties, &laws, &x, pull.laws(sketch, self, &x)?)?
+                .chase(&ties, &laws, &x, &pull.laws(sketch, self, &x)?)?
                 .0;
         }
-        let chase =
-            |x: &[f64], pull: &Pull| self.chase(&ties, &laws, x, pull.laws(sketch, self, x)?);
-        let (y, held) = chase(&x, pull)?;
-        // A line that is in the way of its own end may turn, if the pointer goes round it.
-        if let Some(&k) = held.first()
-            && let Size::Line(span) = self.sizes[k]
-        {
-            let pulls = pull.laws(sketch, self, &x)?;
-            let aside = vector(&x, span).perp();
-            let aside = pull.to() + aside * (far(&pulls, &x) / aside.norm());
-            if aside.x.abs() <= LIMIT && aside.y.abs() <= LIMIT {
-                let (round, _) = chase(&x, &pull.moved(aside))?;
-                let (round, held) = chase(&round, pull)?;
-                if held.is_empty() && far(&pulls, &round) <= far(&pulls, &y) + CLOSER {
-                    return Ok(round);
-                }
+        let pulls = pull.laws(sketch, self, &x)?;
+        let (y, stopped) = self.chase(&ties, &laws, &x, &pulls)?;
+        // What is in the way may be lines that can turn over: from where it all began, or from where
+        // it stopped.
+        let Some(stopped) = stopped else {
+            return Ok(y);
+        };
+        for from in [&x, &stopped] {
+            if let Some(z) = self.turned_over(&ties, &laws, from, &pulls, sketch)?
+                && far(&pulls, &z) <= far(&pulls, &y) + CLOSER
+            {
+                return Ok(z);
             }
         }
         Ok(y)
     }
 
-    /// Moves `x` as near to where `pulls` are true as `laws` allow. A size that would go to nothing
-    /// is held at the least there can be while the rest goes on: those are told.
+    /// Moves `x` as near to where `pulls` are true as `laws` allow. A size that would go to nothing is
+    /// held at the least there can be while the rest goes on, and then it also gives where the first
+    /// of them came to that.
     fn chase(
         &self,
         ties: &Ties,
         laws: &[&Law],
         x: &[f64],
-        pulls: Vec<Law>,
-    ) -> Result<(Vec<f64>, Vec<usize>)> {
+        pulls: &[Law],
+    ) -> Result<(Vec<f64>, Option<Vec<f64>>)> {
         let chase = Chase {
             model: self,
             ties,
             laws,
             pulls,
         };
-        let (mut x, mut held) = (x.to_vec(), Vec::new());
-        while let Some(k) = chase.steps(&mut x, &held)? {
+        let (mut y, mut stopped) = (x.to_vec(), None);
+        let (mut held, mut stops) = (Vec::new(), Vec::new());
+        while let Some(k) = chase.steps(&mut y, &held, &stops)? {
+            stops.extend(self.stay(k, x, &y));
+            stops.push(self.sizes[k].held(tol::RESOLVED));
             held.push(k);
+            stopped.get_or_insert_with(|| y.clone());
         }
-        Ok((x, held))
+        Ok((y, stopped))
     }
+
+    /// The law that a line or an arc at its least length is not pushed along: the end of it that moved
+    /// less from `x` to `y` stays where it is, as seen along it.
+    fn stay(&self, size: usize, x: &[f64], y: &[f64]) -> Option<Law> {
+        let (Size::Line(span) | Size::Sweep(_, span)) = self.sizes[size] else {
+            return None;
+        };
+        self.whole.iter().find(|(k, _)| *k == size)?;
+        let way = vector(x, span) / vector(x, span).norm();
+        let moved = |p: usize| (point(y, p) - point(x, p)).dot(way).abs();
+        let (end, by) = match (moved(span.0), moved(span.1)) {
+            (a, b) if a < b => (span.0, a),
+            (_, b) => (span.1, b),
+        };
+        let at = if by < SLIP { x } else { y };
+        let parts = [(way.x, 2 * end), (way.y, 2 * end + 1)];
+        let parts = parts.map(|(k, v)| (k, Measure::Number(v)));
+        Some(Law::new(parts.to_vec(), point(at, end).dot(way)))
+    }
+
+    /// Where `x` goes with the pointer when the lines that are in the way turn over: straight past
+    /// where they are nothing, and on from there with every rule as it is there. Gives nothing where
+    /// that is not lines alone, or when a rule says which way one of them goes.
+    fn turned_over(
+        &self,
+        ties: &Ties,
+        laws: &[&Law],
+        x: &[f64],
+        pulls: &[Law],
+        sketch: &Sketch,
+    ) -> Result<Option<Vec<f64>>> {
+        let chase = Chase {
+            model: self,
+            ties,
+            laws,
+            pulls,
+        };
+        let (_, net, hard) = chase.nets(x, &[]);
+        self.spend(net.cost())?;
+        let past = net.moved(x, &Slopes::new(&net, x, hard).step(STAY).0);
+        let over = self.crushed(&self.sizes_in(&net), x, &past, |_, _| 0.0);
+        if over.is_empty() || !over.iter().all(|k| self.whole.contains(&(*k, true))) {
+            return Ok(None);
+        }
+        let past = placed(sketch, self, &past);
+        let model = match Model::new(self.work.ctx, &past) {
+            Err(Error::InvalidInput(_)) => return Ok(None),
+            model => model?,
+        };
+        model.work.left.set(self.work.left.get());
+        let all: Vec<usize> = (0..self.rules.len()).collect();
+        let Some(y) = model.attempt(&model.start, &all)? else {
+            return Ok(None);
+        };
+        let (ties, laws, _) = model.gather(&y, &all, true);
+        let (y, _) = model.chase(&ties, &laws, &y, pulls)?;
+        let is_whole = |s: &Size| s.left(&y, &y) >= least(s.left(x, x));
+        Ok(self.sizes.iter().all(is_whole).then_some(y))
+    }
+}
+
+/// The least of a size that there can be when it was `had`.
+fn least(had: f64) -> f64 {
+    tol::RESOLVED.min(had) * (1.0 - 1e-6)
 }
 
 /// How far `x` is from where all of `pulls` are true.
@@ -180,30 +239,33 @@ fn far(pulls: &[Law], x: &[f64]) -> f64 {
 }
 
 impl Chase<'_> {
-    /// Moves `x` nearer for as long as that works, along the rules, the sizes `held` at the least
-    /// they can be. Stops early for one more that would go below that.
-    fn steps(&self, x: &mut Vec<f64>, held: &[usize]) -> Result<Option<usize>> {
-        let model = self.model;
-        let (start, reach) = (x.clone(), REACH * far(&self.pulls, x));
-        let stop = |k: &usize| model.sizes[*k].held(tol::RESOLVED);
-        let stops: Vec<Law> = held.iter().map(stop).collect();
+    /// The rules and `stops`, and those that are no limits with the pulls after them, and how many of
+    /// them are no pulls.
+    fn nets<'b>(&'b self, x: &[f64], stops: &'b [Law]) -> (Net<'b>, Net<'b>, usize) {
         // Only what is tied to what the pointer holds can move.
         let pulled = |law: &&Law| self.pulls.iter().any(|p| std::ptr::eq(p, *law));
         let mut laws = self.laws.to_vec();
-        laws.extend(stops.iter().chain(&self.pulls));
+        laws.extend(stops.iter().chain(self.pulls));
         let groups = self.ties.groups(&laws).into_iter();
         let reached = groups.filter(|g| g.iter().any(pulled)).flatten();
         let mut laws: Vec<&Law> = reached.filter(|l| !pulled(l)).collect();
         let rules = Net::new(laws.clone(), self.ties, x);
         laws.retain(|l| !l.is_limit());
         let hard = laws.len();
-        laws.extend(&self.pulls);
-        let net = Net::new(laws, self.ties, x);
+        laws.extend(self.pulls);
+        (rules, Net::new(laws, self.ties, x), hard)
+    }
+
+    /// Moves `x` nearer for as long as that works, along the rules and `stops`, which keep the sizes
+    /// `held` at the least they can be. Stops early for one more that would go below that.
+    fn steps(&self, x: &mut Vec<f64>, held: &[usize], stops: &[Law]) -> Result<Option<usize>> {
+        let model = self.model;
+        let (start, reach) = (x.clone(), REACH * far(self.pulls, x));
+        let (rules, net, hard) = self.nets(x, stops);
         let sizes = model.sizes_in(&net);
-        let least = |_, had: f64| tol::RESOLVED.min(had) * (1.0 - 1e-6);
         let mut stay = STAY;
         for _ in 0..MOST_STEPS {
-            let was = far(&self.pulls, x);
+            let was = far(self.pulls, x);
             if was <= good(x) {
                 break;
             }
@@ -217,7 +279,9 @@ impl Chase<'_> {
                 step.iter_mut().for_each(|s| *s *= part);
                 let ahead = (was + part * (ahead.sqrt() - was)).powi(2);
                 let aim = net.moved(x, &step);
-                let mut crushed = model.crushed(&sizes, x, &aim, least).into_iter();
+                let mut crushed = model
+                    .crushed(&sizes, x, &aim, |_, had| least(had))
+                    .into_iter();
                 let new = crushed.find(|k| !held.contains(k));
                 stop = new.or(stop);
                 let mut y = aim;
@@ -225,8 +289,8 @@ impl Chase<'_> {
                     && model.relax(&rules, &mut y)?
                     && model.moved(&y, &start) <= reach
                     && within(&y)
-                    && model.crushed(&sizes, x, &y, least).is_empty();
-                let now = far(&self.pulls, &y);
+                    && model.crushed(&sizes, x, &y, |_, had| least(had)).is_empty();
+                let now = far(self.pulls, &y);
                 // How much of what the slopes promised came true.
                 let share = (was * was - now * now) / (was * was - ahead);
                 if there && now < was {

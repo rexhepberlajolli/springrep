@@ -1111,34 +1111,90 @@ fn a_pointer_out_of_reach_is_followed_as_near_as_possible() {
 }
 
 #[test]
-fn nothing_is_dragged_inside_out() {
+fn a_rectangle_that_is_dragged_past_its_other_side_turns_over() {
     let corners = [(0.0, 0.0), (60.0, 0.0), (60.0, 40.0), (0.0, 40.0)];
     let sides: Vec<Curve> = (0..4).map(|k| line(k, (k + 1) % 4)).collect();
-    let rect = sketch(&corners, 1, &sides).with(&[
+    let level = sketch(&corners, 0, &sides).with(&[
         Rule::Horizontal(C(0), None),
         Rule::Vertical(C(1), None),
         Rule::Horizontal(C(2), None),
         Rule::Vertical(C(3), None),
     ]);
-    // Past its left side: as thin as it can be, and as high as the pointer wants.
-    let thin = drag_point(&rect, 2, (-50.0, 70.0));
-    let least = RESOLVED;
+    // Nothing holds the other sides, and they stay.
+    for (x, y) in [(-50.0, 70.0), (-5000.0, 40.0), (-50.0, -70.0), (30.0, -0.2)] {
+        let over = drag_point(&level, 2, (x, y));
+        assert_at(&over, &[(0.0, 0.0), (x, 0.0), (x, y), (0.0, y)]);
+        let back = drag_point(&over, 2, (30.0, 20.0));
+        assert_at(&back, &[(0.0, 0.0), (30.0, 0.0), (30.0, 20.0), (0.0, 20.0)]);
+    }
+    let to = v(-50.0, 10.0);
+    let pull = Pull::Line {
+        line: 1,
+        at: 0.25,
+        to,
+    };
     assert_at(
-        &thin,
-        &[(0.0, 0.0), (least, 0.0), (least, 70.0), (0.0, 70.0)],
+        &drag(&level, &pull).unwrap(),
+        &[(0.0, 0.0), (-50.0, 0.0), (-50.0, 40.0), (0.0, 40.0)],
     );
-    // No thinner either where there is a little left between it and that side.
-    let near = drag_point(&rect, 2, (0.2 * least, 40.0));
-    assert!((near.points[2].x - least).abs() < 1e-8, "{near:?}");
-    // From there it follows back.
-    let back = drag_point(&thin, 2, (30.0, 20.0));
-    assert_at(&back, &[(0.0, 0.0), (30.0, 0.0), (30.0, 20.0), (0.0, 20.0)]);
+    // No thinner than can be where the pointer is nearly at the other side.
+    let near = drag_point(&level, 2, (0.2 * RESOLVED, 40.0));
+    assert!((near.points[2].x - RESOLVED).abs() < 1e-8, "{near:?}");
+    assert!(near.points[0].x.abs() < 1e-8, "{near:?}");
+    // One at an angle, that nothing keeps from turning, stays a rectangle.
+    let turned = |(x, y): (f64, f64)| (0.8 * x - 0.6 * y, 0.6 * x + 0.8 * y);
+    let turned = sketch(&corners.map(turned), 1, &sides).with(&[
+        Rule::Parallel(C(0), C(2)),
+        Rule::Parallel(C(1), C(3)),
+        Rule::Perpendicular(C(0), C(1)),
+    ]);
+    let out = drag_point(&turned, 2, (-90.0, -60.0));
+    assert!(out.points[2].dist(v(-90.0, -60.0)) < 1e-6, "{out:?}");
+    let [a, b, c, d] = [0, 1, 2, 3].map(|k| out.points[k]);
+    assert!((a + c).dist(b + d) < 1e-6 && (b - a).dot(d - a).abs() < 1e-6);
     // A line with nothing said of it can turn, so its end passes the other, which stays.
     let free = sketch(&[(0.0, 0.0), (50.0, 0.0)], 0, &[line(0, 1)]);
     assert_at(
         &drag_point(&free, 1, (-20.0, 0.0)),
         &[(0.0, 0.0), (-20.0, 0.0)],
     );
+}
+
+#[test]
+fn what_cannot_turn_over_stops_and_pushes_nothing_along() {
+    // Rounded corners would be inside out.
+    let mut plate = Plate::without(&[Plate::WIDTH, Plate::HEIGHT]);
+    plate.still.clear();
+    let plate = solved(&plate).sketch;
+    let least = 60.0 + RESOLVED;
+    for (x, y, width, height) in [
+        (-200.0, 300.0, least, 330.0),
+        (-5000.0, -900.0, least, least),
+        (500.0, -900.0, 500.0, least),
+    ] {
+        let out = drag_point(&plate, 3, (x, y));
+        // The left and the bottom side stay, and so does what is measured from them.
+        for (p, (x, y)) in out.points.iter().zip(Plate::points(width, height, 30.0)) {
+            assert!(p.dist(v(x, y)) < 1e-6, "{p:?}, not {x}, {y}");
+        }
+        let back = drag_point(&out, 3, (610.0, 360.0));
+        assert_at(&back, &Plate::points(610.0, 390.0, 30.0));
+    }
+    // Two lines at an angle that is set: the first would be at another one.
+    let s = sketch(
+        &[(0.0, 0.0), (100.0, 0.0), (30.0, 40.0)],
+        0,
+        &[line(0, 1), line(0, 2)],
+    );
+    let angle = Rule::Angle {
+        a: C(0),
+        b: C(1),
+        degrees: 60.0,
+    };
+    let s = solved(&s.with(&[angle, Rule::Horizontal(C(0), None)])).sketch;
+    let out = drag_point(&s, 1, (-300.0, s.points[1].y));
+    assert!(out.points[0].dist(s.points[0]) < 1e-6, "{out:?}");
+    assert!((out.radius(0) - RESOLVED).abs() < 1e-6, "{out:?}");
 }
 
 #[test]

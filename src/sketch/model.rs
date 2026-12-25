@@ -3,7 +3,7 @@
 use std::{cell::Cell, ops::Range, rc::Rc};
 
 use super::{
-    Curve, LIMIT, NOTHING, Rule, Sketch,
+    Curve, Item, LIMIT, NOTHING, Rule, Sketch,
     contact::Contact,
     laws::{Law, Laws, Measure, Span, Tie, Var, Way, point, vector},
     sparse::{Plan, Row},
@@ -120,8 +120,8 @@ impl Size {
 
 /// The work a call has left.
 pub(super) struct Work<'a> {
-    ctx: &'a Ctx,
-    left: Cell<u64>,
+    pub(super) ctx: &'a Ctx,
+    pub(super) left: Cell<u64>,
 }
 
 impl Work<'_> {
@@ -150,6 +150,9 @@ pub(super) struct Model<'a> {
     /// For a rule that makes a line level or upright, the law that turns it there.
     turning: Vec<Option<Law>>,
     pub(super) sizes: Vec<Size>,
+    /// The sizes that are lines and arcs, and whether they can turn over: lines of which no rule says
+    /// which way they go.
+    pub(super) whole: Vec<(usize, bool)>,
     pub(super) contacts: Vec<Contact>,
     /// The numbers that are only of contacts.
     pub(super) of_contacts: Range<usize>,
@@ -168,11 +171,25 @@ impl<'a> Model<'a> {
             .iter()
             .map(|r| laws.of(r))
             .collect::<Result<_>>()?;
-        let mut sizes = Vec::new();
-        for (curve, radius) in sketch.curves.iter().zip(&laws.radii) {
+        let (mut sizes, mut whole) = (Vec::new(), Vec::new());
+        let directed = |rule: &&Rule| {
+            matches!(
+                rule,
+                Rule::Tangent(..) | Rule::Curvature(..) | Rule::Angle { .. }
+            )
+        };
+        let directed = sketch.rules.iter().filter(directed).flat_map(Rule::items);
+        let directed: Vec<Item> = directed.collect();
+        for (k, (curve, radius)) in sketch.curves.iter().zip(&laws.radii).enumerate() {
             match *curve {
-                Curve::Line { from, to } => sizes.push(Size::Line((from, to))),
-                Curve::Arc { centre, from, to } => sizes.push(Size::Sweep(centre, (from, to))),
+                Curve::Line { from, to } => {
+                    whole.push((sizes.len(), !directed.contains(&Item::Curve(k))));
+                    sizes.push(Size::Line((from, to)));
+                }
+                Curve::Arc { centre, from, to } => {
+                    whole.push((sizes.len(), false));
+                    sizes.push(Size::Sweep(centre, (from, to)));
+                }
                 Curve::Circle { .. } => (),
                 Curve::Fit { .. } | Curve::Control { .. } => {
                     let spline = Spline::of(curve)?;
@@ -203,6 +220,7 @@ impl<'a> Model<'a> {
             rules,
             turning: sketch.rules.iter().map(|r| laws.turning(r)).collect(),
             sizes,
+            whole,
             of_contacts: laws.of_contacts(),
             contacts: laws.contacts,
             radii: laws.radii,
