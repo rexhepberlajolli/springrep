@@ -413,9 +413,13 @@ fn sampled_roots(f: &mut impl FnMut(f64) -> f64, cuts: &[f64], n: usize) -> (Vec
 }
 
 /// A curve's boxes over stretches of its parameter, kept while it is tested against many surfaces:
-/// a spline's box costs a pass over its pieces. One holds the boxes of one curve only.
+/// a spline's box costs a pass over its pieces. One holds the boxes of one curve only, and counts
+/// the places at which that was measured from a surface.
 #[derive(Default)]
-pub(crate) struct CurveBoxes(HashMap<(u64, u64), Aabb>);
+pub(crate) struct CurveBoxes {
+    held: HashMap<(u64, u64), Aabb>,
+    pub(crate) measured: u64,
+}
 
 impl CurveBoxes {
     pub(crate) fn bbox(&mut self, c: &Curve, t0: f64, t1: f64) -> Aabb {
@@ -423,7 +427,7 @@ impl CurveBoxes {
             return c.bbox(t0, t1);
         }
         *self
-            .0
+            .held
             .entry((t0.to_bits(), t1.to_bits()))
             .or_insert_with(|| c.bbox(t0, t1))
     }
@@ -442,6 +446,8 @@ fn numeric_hits(c: &Curve, range: (f64, f64), s: &Surface, boxes: &mut CurveBoxe
     {
         let runs = b.stretches_near(range, wall, dir, 2.0 * tol::LINEAR);
         if runs.len() != 1 || runs[0].len() < cuts.len() {
+            let pieces = runs.iter().map(|run| run.len() - 1).sum::<usize>();
+            boxes.measured += (pieces * n) as u64;
             let ts = runs
                 .iter()
                 .flat_map(|run| sampled_roots(&mut |t| track.at(c.eval(t)), run, n).0);
@@ -452,6 +458,7 @@ fn numeric_hits(c: &Curve, range: (f64, f64), s: &Surface, boxes: &mut CurveBoxe
         }
     }
     let Surface::Nurbs(ns) = s else {
+        boxes.measured += ((cuts.len() - 1) * n) as u64;
         let (ts, on) = sampled_roots(&mut |t| track.at(c.eval(t)), &cuts, n);
         return Hits { ts, on_surface: on };
     };

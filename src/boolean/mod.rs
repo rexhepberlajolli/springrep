@@ -1779,6 +1779,7 @@ impl<'a> Work<'a> {
                         continue;
                     }
                     let hits = csi::curve_surface_in(curve, range, &face.dom.surface, &mut boxes);
+                    self.ctx.spend(2 * std::mem::take(&mut boxes.measured))?;
                     if hits.on_surface {
                         if !bounds_nothing {
                             on.push((bi, fi));

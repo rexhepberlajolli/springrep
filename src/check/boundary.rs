@@ -74,7 +74,7 @@ fn face_meeting(
     let points = |e: EdgeId| b.edge(e).curve.as_ref().map_or(1, curve_points);
     for (i, j) in pairs_of_meeting_boxes(&boxes) {
         let (first, second) = (boxed[i], boxed[j]);
-        ctx.spend((points(first.0) * points(second.0)) as u64)?;
+        ctx.spend((points(first.0) + points(second.0)) as u64)?;
         if let Some(at) = edges_meet(b, first, second) {
             return Ok(Some(((first.0, second.0), at)));
         }

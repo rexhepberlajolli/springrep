@@ -404,7 +404,8 @@ fn extruded_slab_of(ctx: &Ctx, s: &Brep, fs: &[FaceId], by: f64, feature: &str) 
     // The surface's normal is q′ × up, the right side of the curve's direction in the frame.
     let side = if face.reversed { 1.0 } else { -1.0 } * by.signum();
     let d = by.abs();
-    breaks.extend(breaks.clone().iter().map(|b| b + period));
+    breaks.push(u0 + period);
+    breaks.extend(own.iter().map(|b| b + period));
     let mut loops = vec![whole_loop(&fr, curve, u0, period)?];
     for ranges in parallel::trimmed(&closed, side, d)? {
         let at = |u: f64| {

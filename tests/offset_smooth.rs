@@ -266,3 +266,35 @@ fn a_move_that_a_neighbour_cannot_follow_is_refused_at_once() {
     assert!(refused.is_err_and(|why| why != Error::Canceled));
     assert!(offset_smooth(&b, &right, -5.0).is_ok());
 }
+
+#[test]
+fn a_wavy_wall_moved_past_its_bends_takes_and_counts_the_work_that_it_is() {
+    // A desk with a waist, all round one spline. What is left of its parallel runs past the place
+    // where that begins and ends.
+    let ring = [
+        [0.0, 40.0],
+        [20.0, 10.0],
+        [50.0, 30.0],
+        [80.0, 10.0],
+        [100.0, 40.0],
+        [80.0, 70.0],
+        [50.0, 50.0],
+        [20.0, 70.0],
+    ];
+    let ring = ring.map(|[x, y]| at(x, y, 0.0));
+    let curve = BSpline::interpolate_periodic(&ring).unwrap();
+    let wall = Segment::Spline {
+        curve,
+        reversed: false,
+    };
+    let segments = vec![NamedSegment::new(wall, "wall")];
+    let loops = vec![ProfileLoop { segments }];
+    let b = extrude(&Profile { loops }, &Frame::WORLD, UP, "b").unwrap();
+    let wall = [face(&b, at(0.0, 40.0, 30.0))];
+    let limited = Ctx::with_limit(1_000_000);
+    let out = ctx::edit::offset_smooth(&limited, &b, &wall, -9.5);
+    assert!(out.is_ok_and(|out| check::check(&out).is_empty()));
+    // About a second of it, so not next to nothing either.
+    let work = limited.spent();
+    assert!((100_000..500_000).contains(&work), "{work}");
+}
