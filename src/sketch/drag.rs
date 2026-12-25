@@ -176,6 +176,7 @@ impl Chase<'_> {
         let reached = groups.filter(|g| g.iter().any(pulled)).flatten();
         let mut laws: Vec<&Law> = reached.filter(|l| !pulled(l)).collect();
         let rules = Net::new(laws.clone(), self.ties, x);
+        laws.retain(|l| !l.is_limit());
         let hard = laws.len();
         laws.extend(&self.pulls);
         let net = Net::new(laws, self.ties, x);

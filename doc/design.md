@@ -204,7 +204,12 @@ sizes kept.
 A spline of a sketch goes through its points (`Curve::Fit`), at chord lengths and with the slope of
 the cubic through four points at each end, or is pulled by them (`Curve::Control`), with knots a unit
 apart; one that ends at its first point is periodic. `Sketch::segment` gives it as a segment of a
-profile, and that is the one definition of it.
+profile, and that is the curve the laws measure. Its slopes follow all its points: for a spline
+through points they come from one solve of the equations between the slopes at its knots, for what
+follows those, so they cost about as much as the curve. A point on a spline is measured from the
+place it is nearest to. Past an end that place goes on in the last span, so nothing changes at once
+there, and a point that is past an end when all else is true is put at that end, and the rest solved
+again.
 
 What can still move is read from the slopes of the laws, reduced by one another until each has an
 unknown of its own (Markowitz's order): what is left without one is a sum of others and adds nothing,

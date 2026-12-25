@@ -58,6 +58,66 @@ fn off(s: &Sketch, curve: usize, p: Vec2) -> f64 {
     least(|part| segment.at(part).dist(p)).1
 }
 
+/// The control points of `y = 2x − x²/10` from 0 to 20, highest at (10, 10).
+const HILL: [(f64, f64); 3] = [(0.0, 0.0), (10.0, 20.0), (20.0, 0.0)];
+
+/// The hill, which stays, with more points and curves.
+fn hill(more: &[(f64, f64)], curves: &[Curve]) -> Sketch {
+    let curves = [&[control(&[0, 1, 2])], curves].concat();
+    sketch(&[&HILL, more].concat(), 3, &curves)
+}
+
+#[test]
+fn slopes_of_laws_about_splines_are_their_derivatives() {
+    // Splines of every kind and length, beside each other, a line, an arc and a circle.
+    let places = [
+        (0.0, 0.0),
+        (9.0, 6.0),
+        (21.0, 5.0),
+        (26.0, -4.0),
+        (40.0, -1.0),
+        (47.0, 9.0),
+    ];
+    let rest = [
+        (3.0, -8.0),
+        (30.0, 11.0),
+        (0.0, -9.0),
+        (-9.0, -9.0),
+        (12.0, 7.0),
+        (-6.0, 3.0),
+        (-12.0, -4.0),
+        (-23.0, -12.0),
+        (-21.0, -28.0),
+    ];
+    for closed in [false, true] {
+        for n in if closed { 3..6 } else { 2..7 } {
+            let mut of: Vec<usize> = (0..n).collect();
+            of.extend(closed.then_some(0));
+            for one in [fit(&of), control(&of)] {
+                let points = [&places[..n], &rest].concat();
+                let curves = [
+                    one,
+                    fit(&[0, n + 6, n + 7, n + 8]),
+                    line(n, n + 1),
+                    arc(n + 2, 0, n + 3),
+                    circle(n, 7.0),
+                ];
+                let s = sketch(&points, 0, &curves).with(&[
+                    Rule::Coincident(P(n + 4), C(0)),
+                    Rule::Coincident(P(n + 5), C(0)),
+                    Rule::Coincident(P(n), C(0)),
+                    Rule::Coincident(P(n + 1), C(1)),
+                ]);
+                let laws = laws::Laws::new(&s).unwrap();
+                let all: Vec<_> = s.rules.iter().flat_map(|r| laws.of(r).unwrap()).collect();
+                let ends = all.iter().filter_map(|l| l.at_the_end(&laws.start));
+                let all: Vec<_> = ends.chain(all.iter().cloned()).collect();
+                assert_slopes(&all, &laws.start, 1e-6);
+            }
+        }
+    }
+}
+
 #[test]
 fn a_closed_spline_is_as_smooth_at_its_start_as_elsewhere() {
     let points = [(0.0, 0.0), (80.0, -10.0), (95.0, 60.0), (30.0, 90.0)];
@@ -102,7 +162,7 @@ fn an_arc_goes_counter_clockwise_in_a_profile_too() {
 
 #[test]
 fn what_is_solved_is_what_is_extruded() {
-    // A wave with a flat bottom, and a closed spline of each kind beside it.
+    // A wave with a flat bottom, a closed spline of each kind beside it, and a point on each.
     let points = [
         (0.0, 0.0),
         (30.0, 25.0),
@@ -113,12 +173,13 @@ fn what_is_solved_is_what_is_extruded() {
         (260.0, 10.0),
         (240.0, 60.0),
         (195.0, 50.0),
-        (0.0, 80.0),
-        (0.0, 90.0),
+        (50.0, 35.0),
+        (270.0, 30.0),
         (300.0, 300.0),
         (360.0, 310.0),
         (340.0, 360.0),
         (295.0, 350.0),
+        (300.0, 330.0),
     ];
     let curves = [
         fit(&[0, 1, 2, 3, 4]),
@@ -127,15 +188,20 @@ fn what_is_solved_is_what_is_extruded() {
         control(&[11, 12, 13, 14, 11]),
     ];
     let s = sketch(&points, 1, &curves).with(&[
-        Rule::Horizontal(P(1), Some(P(2))),
-        apart(P(6), Some(P(7)), 60.0),
-        Rule::Vertical(P(12), Some(P(13))),
+        Rule::Coincident(P(9), C(0)),
+        Rule::Coincident(P(10), C(2)),
+        Rule::Coincident(P(15), C(3)),
     ]);
     let s = solved(&s).sketch;
+    assert_ne!(s.points[1], v(30.0, 25.0));
     let named = |k: usize| NamedSegment::new(s.segment(k).unwrap(), k.to_string());
     let found = areas(&(0..4).map(named).collect::<Vec<_>>()).unwrap();
     assert_eq!(found.all().len(), 3);
-    for (area, spline, points) in [(0, "0", vec![0, 1, 2, 3, 4]), (1, "2", vec![5, 6, 7, 8])] {
+    for (area, spline, points) in [
+        (0, "0", vec![0, 1, 2, 3, 4, 9]),
+        (1, "2", vec![5, 6, 7, 8, 10]),
+        (2, "3", vec![15]),
+    ] {
         let profile = &found.all()[area].profile;
         let body = sweep::extrude(profile, &Frame::WORLD, 10.0, "e").unwrap();
         let sides = Selection::faces(pick::faces_named(&body, &format!("e.{spline}")));
@@ -146,6 +212,50 @@ fn what_is_solved_is_what_is_extruded() {
             assert!(far < 1e-9, "{p:?} is {far} from side {spline}");
         }
     }
+}
+
+#[test]
+fn a_point_is_put_on_a_spline_between_its_ends() {
+    let place = |p: (f64, f64), curve: Curve| {
+        let mut s = hill(&[(p.0, 50.0), p], &[]);
+        s.curves[0] = curve;
+        s.still.push(3);
+        solved(&s.with(&[Rule::Coincident(C(0), P(4))]))
+            .sketch
+            .points[4]
+    };
+    // Above its top, and past both of its ends.
+    assert!(place((10.0, 13.0), control(&[0, 1, 2])).dist(v(10.0, 10.0)) < 1e-9);
+    assert!(place((-3.0, -9.0), control(&[0, 1, 2])).dist(v(0.0, 0.0)) < 1e-9);
+    assert!(place((29.0, 4.0), control(&[0, 1, 2])).dist(v(20.0, 0.0)) < 1e-9);
+    // Where that is also upright above another point.
+    let s = hill(&[(5.0, 50.0), (5.5, 9.0)], &[]);
+    let mut s = s.with(&[
+        Rule::Vertical(P(3), Some(P(4))),
+        Rule::Coincident(P(4), C(0)),
+    ]);
+    s.still.push(3);
+    let out = solved(&s);
+    assert!(out.sketch.points[4].dist(v(5.0, 7.5)) < 1e-9);
+    assert_eq!((out.freedom, out.redundant), (0, vec![]));
+    // Beside the tip of a cusp, too.
+    let points = [
+        (0.0, 0.0),
+        (100.0, 100.0),
+        (100.0, 0.0),
+        (0.0, 100.0),
+        (80.0, 50.0),
+    ];
+    let cusp = sketch(&points, 4, &[control(&[0, 1, 2, 3])]);
+    let out = solved(&cusp.with(&[Rule::Coincident(P(4), C(0))])).sketch;
+    assert!(out.points[4].dist(v(75.0, 50.0)) < 1e-6, "{out:?}");
+    // There is no such place past the end.
+    s.points[3].x = 21.0;
+    assert_eq!(conflicts(&s), [[0, 1]]);
+    // One end can only follow if it is not held.
+    s.still = vec![0, 1, 3];
+    let out = solved(&s).sketch;
+    assert!(out.points[4].x == 21.0 && off(&out, 0, out.points[4]) < 1e-9);
 }
 
 #[test]
@@ -162,7 +272,7 @@ fn points_of_a_spline_are_not_dragged_onto_each_other() {
 }
 
 #[test]
-fn a_fixed_spline_stays() {
+fn a_fixed_spline_stays_and_what_is_already_on_it_adds_nothing() {
     let points = [(0.0, 0.0), (30.0, 25.0), (70.0, 20.0), (100.0, 5.0)];
     for spline in [fit(&[0, 1, 2, 3, 0]), control(&[0, 1, 2, 3])] {
         let s = sketch(&points, 0, &[spline]).with(&[Rule::Fix(C(0))]);
@@ -173,7 +283,28 @@ fn a_fixed_spline_stays() {
             conflicts(&s.with(&[apart(P(1), Some(P(2)), 50.0)])),
             [[0, 1]]
         );
+        let ends = solved(&s.with(&[Rule::Coincident(P(0), C(0))]));
+        let own = matches!(s.curves[0], Curve::Control { .. });
+        assert!(!own || ends.redundant == [1]);
     }
+    let out = solved(
+        &sketch(&points, 0, &[fit(&[0, 1, 2, 3])])
+            .with(&[Rule::Coincident(P(1), C(0)), Rule::Coincident(P(3), C(0))]),
+    );
+    assert_eq!((out.freedom, out.redundant), (8, vec![0, 1]));
+    assert_eq!(out.curves_move, [true]);
+}
+
+#[test]
+fn a_point_is_dragged_along_a_spline() {
+    // Along the hill, as near to the pointer as it goes, and no further than the end.
+    let s = solved(&hill(&[(3.0, 5.0)], &[]).with(&[Rule::Coincident(P(3), C(0))])).sketch;
+    let there = drag_point(&s, 3, (10.0, 30.0));
+    assert!(there.points[3].dist(v(10.0, 10.0)) < 1e-3, "{there:?}");
+    let there = drag_point(&there, 3, (40.0, -5.0));
+    assert!(there.points[3].dist(v(20.0, 0.0)) < 1e-6, "{there:?}");
+    let there = drag_point(&s, 3, (25.0, 17.5));
+    assert!(there.points[3].dist(v(15.0, 7.5)) < 1e-3, "{there:?}");
 }
 
 #[test]
@@ -226,7 +357,6 @@ fn splines_that_mean_nothing_are_refused() {
     let mirrored = |a, b| Rule::Symmetric { a, b, over: C(5) };
     for rule in [
         Rule::Coincident(C(0), C(1)),
-        Rule::Coincident(P(5), C(0)),
         Rule::Tangent(C(0), C(2)),
         mirrored(C(0), C(4)),
         Rule::Horizontal(C(0), None),

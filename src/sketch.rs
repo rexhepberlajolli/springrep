@@ -96,11 +96,12 @@ pub enum Axis {
 }
 
 /// Something that has to be true. A rule about a line is about all of it, past its ends too, except
-/// where it says otherwise, and a rule about an arc is about its whole circle. Where a rule allows
-/// several sides, senses or directions, it means the one the sketch has.
+/// where it says otherwise, one about an arc is about its whole circle, and one about a spline only
+/// about what is between its ends. Where a rule allows several sides, senses or directions, it means
+/// the one the sketch has.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Rule {
-    /// Two points are one, or a point lies on a curve that is no spline.
+    /// Two points are one, or a point lies on a curve.
     Coincident(Item, Item),
     /// A line, or two points, along the first axis.
     Horizontal(Item, Option<Item>),

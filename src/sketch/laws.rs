@@ -3,7 +3,10 @@
 
 use std::rc::Rc;
 
-use super::{Axis, Curve, Item, LIMIT, NOTHING, Rule, Sketch, spline::Spline};
+use super::{
+    Axis, Curve, Item, LIMIT, NOTHING, Rule, Sketch,
+    spline::{Place, Spline, Spot},
+};
 use crate::{Result, error::invalid, math::Vec2};
 
 /// A number of a sketch: `2p` and `2p + 1` are the coordinates of point `p`, then comes a radius for
@@ -32,6 +35,11 @@ pub(super) enum Measure {
         by: Vec2,
         arm: f64,
     },
+    /// How far a point lies to the left of a spline, or past an end of what that goes on in.
+    Off(usize, Rc<Spline>),
+    /// How far a point is from the end of a spline, when it is nearest to what is past that, and else
+    /// nothing. With 1 or -1, how far it is past that end in the direction there.
+    Past(usize, Rc<Spline>, Option<f64>),
 }
 
 /// The sum of the measures, each times its factor, is `value`.
@@ -40,6 +48,9 @@ pub(super) struct Law {
     pub(super) parts: Vec<(f64, Measure)>,
     pub(super) value: f64,
 }
+
+/// What a point can be past the end of a spline, in mm, and count as on it.
+const PAST: f64 = 1e-9;
 
 /// A law so simple that numbers become one, or are known.
 pub(super) enum Tie {
@@ -55,8 +66,34 @@ pub(super) fn vector(x: &[f64], (a, b): Span) -> Vec2 {
     point(x, b) - point(x, a)
 }
 
+/// [`Place::pull`], naming always the same points: also `p`, by which the place is known, and also
+/// where there is no place.
+fn follow(
+    x: &[f64],
+    spline: &Spline,
+    p: usize,
+    place: Option<Place>,
+    with: [Vec2; 3],
+    pull: &mut impl FnMut(usize, Vec2),
+) {
+    pull(p, Vec2::ZERO);
+    match place {
+        Some(place) => place.pull(x, with, pull),
+        None => spline.points.iter().for_each(|&p| pull(p, Vec2::ZERO)),
+    }
+}
+
 fn along(x: &[f64], span: Span) -> (Vec2, f64) {
     unit(vector(x, span))
+}
+
+/// How far `q` lies to the left of the direction at a place on a spline, and how far along it, with
+/// what is square to that direction and how fast it turns with the vector it is of.
+fn beside(q: Vec2, place: &Place) -> (f64, f64, Vec2, f64) {
+    let off = q - place.ders[0];
+    let (u, speed) = unit(place.ders[1]);
+    let turn = if speed > 0.0 { 1.0 / speed } else { 0.0 };
+    (u.perp().dot(off), u.dot(off), u.perp(), turn)
 }
 
 /// The direction and the length of a vector; some direction where it has none.
@@ -78,6 +115,45 @@ impl Measure {
             slope(2 * p + 1, g.y);
         };
         match *self {
+            Measure::Off(p, ref spline) => {
+                let Some(place) = spline.at(x, Spot::Foot(p)) else {
+                    follow(x, spline, p, None, [Vec2::ZERO; 3], &mut pull);
+                    return LIMIT;
+                };
+                let (off, along, n, turn) = beside(point(x, p), &place);
+                let (off, u, turn) = match place.foot.is_some() && along.abs() > 1e-9 {
+                    // Where the spline stops, in a cusp, the way to a point can also be along it.
+                    true => {
+                        let (u, far) = unit(point(x, p) - place.ders[0]);
+                        (far, u, Vec2::ZERO)
+                    }
+                    false => (off, n, n * -(along * turn)),
+                };
+                pull(p, u);
+                follow(x, spline, p, Some(place), [-u, turn, Vec2::ZERO], &mut pull);
+                off
+            }
+            Measure::Past(p, ref spline, held) => {
+                let near = || spline.nearest(x, point(x, p))?.end;
+                let place = held
+                    .or_else(near)
+                    .and_then(|end| Some((end, spline.at(x, spline.at_end(end))?)));
+                if let Some((end, place)) = place {
+                    let (off, along, n, turn) = beside(point(x, p), &place);
+                    let (way, far) = unit(point(x, p) - place.ders[0]);
+                    let (past, u, turn) = match held {
+                        Some(_) => (end * along, n.perp() * -end, n * (end * off * turn)),
+                        None => (far, way, Vec2::ZERO),
+                    };
+                    if held.is_some() || past > PAST {
+                        pull(p, u);
+                        follow(x, spline, p, Some(place), [-u, turn, Vec2::ZERO], &mut pull);
+                        return past;
+                    }
+                }
+                follow(x, spline, p, None, [Vec2::ZERO; 3], &mut pull);
+                0.0
+            }
             Measure::Number(v) => {
                 slope(v, 1.0);
                 x[v]
@@ -165,6 +241,33 @@ impl Law {
         self.read(x, |_, _| ()).abs()
     }
 
+    /// About how many multiplications [`Law::read`] takes.
+    pub(super) fn cost(&self) -> usize {
+        let splines = self.parts.iter().map(|(_, m)| match m {
+            Measure::Off(_, s) | Measure::Past(_, s, _) => s.points.len(),
+            _ => 0,
+        });
+        400 + 300 * splines.sum::<usize>()
+    }
+
+    /// Whether it says only that something is not past the end of a spline, which it does not say to
+    /// what is not: at one side of it there is no slope.
+    pub(super) fn is_limit(&self) -> bool {
+        matches!(self.parts[..], [(_, Measure::Past(_, _, None))])
+    }
+
+    /// For a limit that `x` is past, the law that holds it at that end.
+    pub(super) fn at_the_end(&self, x: &[f64]) -> Option<Law> {
+        let [(k, Measure::Past(p, spline, None))] = &self.parts[..] else {
+            return None;
+        };
+        let end = (self.off(x) > 0.0)
+            .then(|| spline.nearest(x, point(x, *p)))??
+            .end;
+        let measure = Measure::Past(*p, spline.clone(), end);
+        Some(Law::new(vec![(*k, measure)], self.value))
+    }
+
     pub(super) fn tie(&self) -> Option<Tie> {
         match self.parts[..] {
             [(k, Measure::Number(a))] => Some(Tie::Known(a, self.value / k)),
@@ -184,6 +287,25 @@ enum Thing {
     /// A circle or an arc: its centre and its radius.
     Round(usize, Var),
     Bent(Rc<Spline>),
+}
+
+impl Thing {
+    /// The laws that a point is on it.
+    fn holds(&self, p: usize) -> Vec<Law> {
+        let one = |measure| Law::new(vec![(1.0, measure)], 0.0);
+        match self {
+            Thing::Point(_) => Vec::new(),
+            Thing::Line(span) => vec![one(Measure::Beside(p, *span))],
+            Thing::Round(c, r) => vec![on_circle(p, *c, *r)],
+            Thing::Bent(spline) => {
+                let mut out = vec![one(Measure::Off(p, spline.clone()))];
+                if !spline.closed {
+                    out.push(one(Measure::Past(p, spline.clone(), None)));
+                }
+                out
+            }
+        }
+    }
 }
 
 /// The equations of a sketch. Sides, senses and directions are taken from how it is now.
@@ -404,8 +526,7 @@ impl<'a> Laws<'a> {
         Ok(match *rule {
             Rule::Coincident(..) => match (of(0)?, of(1)?) {
                 (Point(a), Point(b)) => one(a, b),
-                (Point(p), Line(l)) | (Line(l), Point(p)) => vec![beside(p, l, 0.0)],
-                (Point(p), Round(c, r)) | (Round(c, r), Point(p)) => vec![on_circle(p, c, r)],
+                (Point(p), curve) | (curve, Point(p)) => curve.holds(p),
                 _ => return refuse(),
             },
             Rule::Horizontal(_, b) | Rule::Vertical(_, b) => {

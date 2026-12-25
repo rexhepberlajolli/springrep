@@ -240,20 +240,34 @@ impl<'a> Model<'a> {
     /// Moves `x` by the shortest steps to where the laws of `net` are true (Levenberg and
     /// Marquardt's damped least squares), and says whether it got there. A size that would lose more
     /// than nine tenths on the way is kept in a second try, as far as the laws leave a choice.
-    pub(super) fn relax(&self, net: &Net, x: &mut Vec<f64>) -> Result<bool> {
+    pub(super) fn relax<'l>(&self, net: &Net<'l>, x: &mut Vec<f64>) -> Result<bool> {
         let enough = good(x);
         let (mut gaps, mut rows) = net.read(x);
         let (mut damping, mut slow) = (STAY, 0);
         let start = x.clone();
         let tenth = |k: usize, _| 0.1 * self.sizes[k].left(&start, &start);
         let sizes = self.sizes_in(net);
-        let (mut firm, mut kept) = (None, Vec::new());
-        for _ in 0..MOST_STEPS {
+        let (mut firm, mut kept, mut stuck) = (None::<Net>, Vec::new(), false);
+        for done in 0..=MOST_STEPS {
             let most = gaps.iter().fold(0.0, |m: f64, g| m.max(g.abs()));
-            if most <= enough {
-                return Ok(true);
-            }
             let net = firm.as_ref().unwrap_or(net);
+            if most <= enough || stuck || done == MOST_STEPS {
+                let at_the_end = |l: &&'l Law| Some((*l, l.at_the_end(x)?));
+                let ended = |l: &&Law| net.ends.iter().any(|e| std::ptr::eq(e.0, *l));
+                let new = net.limits.iter().filter(|l| !ended(l));
+                let new: Vec<_> = new.filter_map(at_the_end).collect();
+                if new.is_empty() {
+                    let kept = net.limits.iter().all(|l| l.off(x) == 0.0);
+                    return Ok(kept && most <= ROUND * enough);
+                }
+                // From the start again, with what went past the end of a spline held there.
+                let ends = net.ends.iter().cloned().chain(new).collect();
+                let new = self.firmer(net, ends, &kept, x)?;
+                x.copy_from_slice(&start);
+                (gaps, rows) = new.read(x);
+                (damping, slow, stuck, firm) = (STAY, 0, false, Some(new));
+                continue;
+            }
             self.spend(net.cost() + 20 * x.len())?;
             let mut step = net.against(&rows, &gaps);
             net.factor(&rows, damping).solve(&mut step);
@@ -261,10 +275,8 @@ impl<'a> Model<'a> {
             let lost = self.crushed(&sizes, x, &y, tenth).into_iter();
             let lost: Vec<usize> = lost.filter(|k| !kept.contains(k)).collect();
             if !lost.is_empty() {
-                self.spend(net.cost() + 50 * x.len())?;
                 kept.extend(lost);
-                let keep = kept.iter().map(|&k| self.sizes[k].held(0.0)).collect();
-                let new = Net::keeping(net.laws.clone(), keep, net.ties, x);
+                let new = self.firmer(net, net.ends.clone(), &kept, x)?;
                 x.copy_from_slice(&start);
                 (gaps, rows) = new.read(x);
                 (damping, slow, firm) = (STAY, 0, Some(new));
@@ -285,11 +297,29 @@ impl<'a> Model<'a> {
             } else {
                 damping = (damping * 6.0).max(1e-4);
             }
-            if damping > 1e6 || slow > 5 || (most <= ROUND * enough && damping > 1e-3) {
-                break;
-            }
+            stuck = damping > 1e6 || slow > 5 || (most <= ROUND * enough && damping > 1e-3);
         }
-        Ok(gaps.iter().all(|g| g.abs() <= ROUND * enough))
+        Ok(false)
+    }
+
+    /// `net` with these ends, and with the sizes `kept`.
+    fn firmer<'l>(
+        &self,
+        net: &Net<'l>,
+        ends: Vec<End<'l>>,
+        kept: &[usize],
+        x: &[f64],
+    ) -> Result<Net<'l>> {
+        self.spend(net.cost() + 50 * x.len())?;
+        let kept = kept.iter().map(|&k| self.sizes[k].held(0.0)).collect();
+        Ok(Net::with(
+            net.laws.clone(),
+            net.limits.clone(),
+            ends,
+            kept,
+            net.ties,
+            x,
+        ))
     }
 }
 
@@ -402,9 +432,15 @@ impl Ties {
     }
 }
 
+/// A limit that was passed, and the law that holds at the end.
+type End<'l> = (&'l Law, Law);
+
 /// Some laws, and the numbers they can change.
 pub(super) struct Net<'l> {
     laws: Vec<&'l Law>,
+    /// The limits among the laws it was made for. They are no part of a step until one is passed.
+    limits: Vec<&'l Law>,
+    ends: Vec<End<'l>>,
     /// Laws whose measure stays what it is where the others leave a choice.
     kept: Vec<Law>,
     ties: &'l Ties,
@@ -417,13 +453,22 @@ pub(super) struct Net<'l> {
 
 impl<'l> Net<'l> {
     pub(super) fn new(laws: Vec<&'l Law>, ties: &'l Ties, x: &[f64]) -> Net<'l> {
-        Net::keeping(laws, Vec::new(), ties, x)
+        let (limits, laws) = laws.into_iter().partition(|l| l.is_limit());
+        Net::with(laws, limits, Vec::new(), Vec::new(), ties, x)
     }
 
-    fn keeping(laws: Vec<&'l Law>, kept: Vec<Law>, ties: &'l Ties, x: &[f64]) -> Net<'l> {
+    fn with(
+        laws: Vec<&'l Law>,
+        limits: Vec<&'l Law>,
+        ends: Vec<End<'l>>,
+        kept: Vec<Law>,
+        ties: &'l Ties,
+        x: &[f64],
+    ) -> Net<'l> {
         let mut index = vec![usize::MAX; x.len()];
         let mut n = 0;
-        for v in laws.iter().flat_map(|law| ties.free(law, x)) {
+        let all = || laws.iter().copied().chain(ends.iter().map(|e| &e.1));
+        for v in all().flat_map(|law| ties.free(law, x)) {
             if index[v] == usize::MAX {
                 index[v] = n;
                 n += 1;
@@ -437,7 +482,7 @@ impl<'l> Net<'l> {
             row.dedup();
             row
         };
-        let every = laws.iter().copied().chain(&kept);
+        let every = all().chain(&kept);
         let rows: Vec<Vec<usize>> = every.map(row).collect();
         let plan = Plan::new(n, &rows);
         let mut weight = vec![0.0; n];
@@ -452,6 +497,8 @@ impl<'l> Net<'l> {
             .collect();
         Net {
             laws,
+            limits,
+            ends,
             kept,
             ties,
             place,
@@ -462,7 +509,7 @@ impl<'l> Net<'l> {
 
     /// About how many multiplications a step takes.
     pub(super) fn cost(&self) -> usize {
-        self.plan.cost() + 400 * self.laws.len()
+        self.plan.cost() + self.laws.iter().map(|l| l.cost()).sum::<usize>()
     }
 
     /// How far each law is from true at `x`, and its slope along each place. The slopes of what is
@@ -483,7 +530,9 @@ impl<'l> Net<'l> {
             row.sort_unstable_by_key(|e| e.0);
             (gap, row)
         };
-        let (gaps, mut rows): (_, Vec<Row>) = self.laws.iter().map(|law| read(law)).unzip();
+        let laws = self.laws.iter().copied();
+        let laws = laws.chain(self.ends.iter().map(|e| &e.1));
+        let (gaps, mut rows): (_, Vec<Row>) = laws.map(read).unzip();
         rows.extend(self.kept.iter().map(|law| read(law).1));
         (gaps, rows)
     }
@@ -513,7 +562,10 @@ impl<'l> Net<'l> {
         }
         let keep = KEEP.max(KEEP_TIMES * damping).sqrt();
         let mut rows = rows.to_vec();
-        for e in rows[self.laws.len()..].iter_mut().flatten() {
+        for e in rows[self.laws.len() + self.ends.len()..]
+            .iter_mut()
+            .flatten()
+        {
             e.1 *= keep;
         }
         self.plan.factor(&rows, &extra)

@@ -242,7 +242,7 @@ impl BSpline {
     }
 
     /// Basis function values and derivatives up to `nd` at `t` in span `i`.
-    fn basis_ders(&self, i: usize, t: f64, nd: usize) -> [[f64; W]; W] {
+    pub(crate) fn basis_ders(&self, i: usize, t: f64, nd: usize) -> [[f64; W]; W] {
         super::nurbs::basis_derivatives(self.degree, &self.knots, i, t, nd)
     }
 

@@ -499,18 +499,23 @@ fn slopes_are_the_derivatives_of_the_laws() {
     let mut all = vec![reach, turn];
     all.extend(laws.own());
     all.extend(s.rules.iter().flat_map(|r| laws.of(r).unwrap()));
-    for law in &all {
+    assert_slopes(&all, &x, 1e-8);
+}
+
+#[track_caller]
+fn assert_slopes(all: &[laws::Law], x: &[f64], within: f64) {
+    for law in all {
         let mut slopes = vec![0.0; x.len()];
-        law.read(&x, |v, g| slopes[v] += g);
+        law.read(x, |v, g| slopes[v] += g);
         for (k, slope) in slopes.iter().enumerate() {
             let at = |d: f64| {
-                let mut x = x.clone();
+                let mut x = x.to_vec();
                 x[k] += d;
                 law.read(&x, |_, _| ())
             };
             let expected = (at(1e-5) - at(-1e-5)) / 2e-5;
             assert!(
-                (slope - expected).abs() < 1e-8,
+                (slope - expected).abs() < within,
                 "{law:?} along {k}: {slope} for {expected}"
             );
         }

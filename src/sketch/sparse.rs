@@ -39,6 +39,15 @@ impl Plan {
         while let Some((_, v)) = open.pop_first() {
             place[v] = below.len();
             let list = std::mem::take(&mut near[v]);
+            // When it reaches all that is left, what is left all reaches each other.
+            if list.len() == open.len() {
+                below.push(list);
+                while let Some((_, v)) = open.pop_first() {
+                    place[v] = below.len();
+                    below.push(open.iter().map(|e| e.1).collect());
+                }
+                break;
+            }
             for &a in &list {
                 let mut all = Vec::with_capacity(near[a].len() + list.len());
                 all.extend(near[a].iter().chain(&list).filter(|&&b| b != a && b != v));
