@@ -118,6 +118,9 @@ pub enum Rule {
     /// and else somewhere. Where they share more points, as two curves that make a loop, each more
     /// of these rules about the same two is about the next one.
     Tangent(Item, Item),
+    /// Two curves, at least one a spline, that go on in each other at an end they share, in one
+    /// direction and with one bend. Where they share both ends it is as with [`Rule::Tangent`].
+    Curvature(Item, Item),
     /// Two lines as long as each other, or two circles or arcs of one radius.
     Equal(Item, Item),
     /// Two circles or arcs.
@@ -155,6 +158,7 @@ impl Rule {
             | Rule::Perpendicular(a, b)
             | Rule::Collinear(a, b)
             | Rule::Tangent(a, b)
+            | Rule::Curvature(a, b)
             | Rule::Equal(a, b)
             | Rule::Concentric(a, b)
             | Rule::Midpoint { point: a, of: b }

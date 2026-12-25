@@ -43,6 +43,18 @@ pub(super) enum Measure {
     /// How far a point is from the end of a spline, when it is nearest to what is past that, and else
     /// nothing. With 1 or -1, how far it is past that end in the direction there.
     Past(usize, Rc<Spline>, Option<f64>),
+    /// The sum of how much curves bend, each times its factor, by how far that takes the ones that
+    /// are splines aside: so a spline that grows does not bend less.
+    Bend(Vec<(f64, Bend)>),
+}
+
+/// What bends.
+#[derive(Clone, Debug)]
+pub(super) enum Bend {
+    /// A circle of this radius.
+    Round(Var),
+    /// A spline, at a point on it.
+    Along(Rc<Spline>, usize),
 }
 
 /// What gives a direction.
@@ -200,6 +212,52 @@ impl Measure {
                 follow(x, spline, p, None, [Vec2::ZERO; 3], &mut pull);
                 0.0
             }
+            Measure::Bend(ref curves) => {
+                let bends = curves.iter().map(|curve| match curve {
+                    (times, Bend::Round(r)) => (times / x[*r], 1.0, None),
+                    (times, Bend::Along(spline, p)) => {
+                        let place = spline.at(x, spline.spot(*p));
+                        let [_, d1, d2] = place.as_ref().map_or([Vec2::ZERO; 3], |p| p.ders);
+                        let speed = d1.norm();
+                        (times * d1.cross(d2) / (speed * speed * speed), speed, place)
+                    }
+                });
+                let bends: Vec<_> = bends.collect();
+                let whole = bends.iter().all(|b| b.1 > 0.0);
+                let splines = bends.iter().filter(|b| b.2.is_some()).count();
+                let sum: f64 = bends.iter().map(|b| b.0).sum();
+                let speeds: f64 = bends.iter().map(|b| b.1).product();
+                let (power, size) = match splines {
+                    1 => (2.0, speeds * speeds),
+                    _ => (1.0, speeds),
+                };
+                for ((times, curve), (bend, speed, place)) in curves.iter().zip(bends) {
+                    match (curve, place) {
+                        (Bend::Round(r), _) => slope(*r, -bend * size / x[*r]),
+                        (Bend::Along(spline, p), Some(place)) if whole => {
+                            let [_, d1, d2] = place.ders;
+                            let times = times * size / (speed * speed * speed);
+                            let along = (power * sum - 3.0 * bend) * size / (speed * speed);
+                            let with = [
+                                Vec2::ZERO,
+                                d2.perp() * -times + d1 * along,
+                                d1.perp() * times,
+                            ];
+                            follow(x, spline, *p, Some(place), with, &mut |p, g| {
+                                slope(2 * p, g.x);
+                                slope(2 * p + 1, g.y);
+                            });
+                        }
+                        (Bend::Along(spline, p), _) => {
+                            follow(x, spline, *p, None, [Vec2::ZERO; 3], &mut |p, _| {
+                                slope(2 * p, 0.0);
+                                slope(2 * p + 1, 0.0);
+                            });
+                        }
+                    }
+                }
+                if whole { sum * size } else { LIMIT }
+            }
             Measure::Number(v) => {
                 slope(v, 1.0);
                 x[v]
@@ -295,6 +353,13 @@ impl Law {
     pub(super) fn cost(&self) -> usize {
         let splines = self.parts.iter().map(|(_, m)| match m {
             Measure::Off(_, s) | Measure::Past(_, s, _) => s.points.len(),
+            Measure::Bend(curves) => {
+                let size = |curve: &(f64, Bend)| match &curve.1 {
+                    Bend::Round(_) => 0,
+                    Bend::Along(spline, _) => spline.points.len(),
+                };
+                curves.iter().map(size).sum()
+            }
             Measure::Length(way) => way.size(),
             Measure::Swing { from, to, .. } => to.size() + from.as_ref().map_or(0, Way::size),
             _ => 0,
@@ -584,12 +649,20 @@ impl<'a> Laws<'a> {
         let (Item::Curve(a), Item::Curve(b)) = (a, b) else {
             return None;
         };
+        self.one_of(rule, (a, &self.on[a]), (b, &self.on[b]))
+    }
+
+    /// [`Laws::shared`] of these points on two curves.
+    fn one_of(&self, rule: &Rule, a: (usize, &[usize]), b: (usize, &[usize])) -> Option<Span> {
         // In one order, whichever the rule names first.
-        let (one, other) = (&self.on[a.min(b)], &self.on[a.max(b)]);
+        if a.0 > b.0 {
+            return self.one_of(rule, b, a).map(|(q, p)| (p, q));
+        }
+        let (on_a, on_b) = (a.1, b.1);
         let mut both: Vec<Span> = Vec::new();
-        for &p in one {
+        for &p in on_a {
             let same = |q: &&usize| self.first[**q] == self.first[p];
-            if let Some(&q) = other.iter().find(same)
+            if let Some(&q) = on_b.iter().find(same)
                 && !both.iter().any(|s| self.first[s.0] == self.first[p])
             {
                 both.push((p, q));
@@ -601,8 +674,7 @@ impl<'a> Laws<'a> {
             .filter(|r| std::mem::discriminant(*r) == kind)
             .filter(|r| r.items().iter().all(|i| rule.items().contains(i)))
             .count();
-        let &(p, q) = both.get(before).or(both.last())?;
-        Some(if a < b { (p, q) } else { (q, p) })
+        both.get(before).or(both.last()).copied()
     }
 
     /// What holds whatever the rules: a point that never moves, and the ends of an arc on its circle.
@@ -737,7 +809,7 @@ impl<'a> Laws<'a> {
             Rule::Tangent(a, b) => match (of(0)?, of(1)?, self.shared(rule, a, b)) {
                 (Point(_), ..) | (_, Point(_), _) | (Line(_), Line(_), _) => return refuse(),
                 (a, b, Some((p, q))) => {
-                    aligned(x, (&a, p), (&b, q)).map_or_else(refuse, |law| Ok(vec![law]))?
+                    aligned(x, (&a, p), (&b, q), None).map_or_else(refuse, |law| Ok(vec![law]))?
                 }
                 (Line(l), Round(c, r), None) | (Round(c, r), Line(l), None) => {
                     let side = sign(beside(c, l, 0.0).read(x, |_, _| ()));
@@ -763,7 +835,7 @@ impl<'a> Laws<'a> {
                     let Some(c) = self.contacts.iter().find(here).map(|c| c.p) else {
                         return refuse();
                     };
-                    let tangent = aligned(x, (&a, c), (&b, c));
+                    let tangent = aligned(x, (&a, c), (&b, c), None);
                     a.holds(c)
                         .into_iter()
                         .chain(b.holds(c))
@@ -771,6 +843,7 @@ impl<'a> Laws<'a> {
                         .collect()
                 }
             },
+            Rule::Curvature(a, b) => self.curvature(rule, a, b).map_or_else(refuse, Ok)?,
             Rule::Equal(..) => match (of(0)?, of(1)?) {
                 (Line(a), Line(b)) => {
                     let parts = vec![
@@ -859,6 +932,38 @@ impl<'a> Laws<'a> {
         })
     }
 
+    /// The laws that two curves go on in each other at an end they share: in the same direction, and
+    /// with the same bend.
+    fn curvature(&self, rule: &Rule, a: Item, b: Item) -> Option<Vec<Law>> {
+        let (Item::Curve(j), Item::Curve(k)) = (a, b) else {
+            return None;
+        };
+        let ends = |k: usize| match (&self.sketch.curves[k], &self.splines[k]) {
+            (&Curve::Line { from, to } | &Curve::Arc { from, to, .. }, _) => Some((from, to)),
+            (_, spline) => spline.as_ref()?.ends(),
+        };
+        let (of_a, of_b) = (ends(j)?, ends(k)?);
+        let (p, q) = self.one_of(rule, (j, &[of_a.0, of_a.1]), (k, &[of_b.0, of_b.1]))?;
+        let (a, b) = (self.thing(a).ok()?, self.thing(b).ok()?);
+        // Whether it starts there, 1, or stops there, -1.
+        let leaves = |end, (from, _): Span| if end == from { 1.0 } else { -1.0 };
+        let (from_a, from_b) = (leaves(p, of_a), leaves(q, of_b));
+        let bend = |thing: &Thing, p, times| match thing {
+            Thing::Bent(spline) => Some((times, Bend::Along(spline.clone(), p))),
+            Thing::Round(_, r) => Some((times, Bend::Round(*r))),
+            _ => None,
+        };
+        let bends = [bend(&a, p, from_a), bend(&b, q, from_b)];
+        let bends: Vec<_> = bends.into_iter().flatten().collect();
+        if !bends.iter().any(|b| matches!(b.1, Bend::Along(..))) {
+            return None;
+        }
+        Some(vec![
+            aligned(&self.start, (&a, p), (&b, q), Some(-from_a * from_b))?,
+            Law::new(vec![(1.0, Measure::Bend(bends))], 0.0),
+        ])
+    }
+
     /// Two lines as rays from the end they share, or as they are drawn.
     fn leaving(&self, a: Span, b: Span) -> (Span, Span) {
         let turned = |(p, q): Span| (q, p);
@@ -911,8 +1016,13 @@ impl<'a> Laws<'a> {
 }
 
 /// The law that curve `a` at point `p` on it and curve `b` at point `q` on it have one direction, or
-/// opposite ones, as it nearly is now.
-fn aligned(x: &[f64], (a, p): (&Thing, usize), (b, q): (&Thing, usize)) -> Option<Law> {
+/// opposite ones: as `sense` says with 1 or -1, or as it nearly is now.
+fn aligned(
+    x: &[f64],
+    (a, p): (&Thing, usize),
+    (b, q): (&Thing, usize),
+    sense: Option<f64>,
+) -> Option<Law> {
     // The radius of a circle is square to it.
     let ((from, square), (to, both)) = match (a.way(p)?, b.way(q)?) {
         (a, b) if b.1 && !a.1 => (b, a),
@@ -920,8 +1030,8 @@ fn aligned(x: &[f64], (a, p): (&Thing, usize), (b, q): (&Thing, usize)) -> Optio
     };
     let (u, v) = (from.at(x).0, to.at(x).0);
     let by = match square == both {
-        true => Vec2::new(sign(u.dot(v)), 0.0),
-        false => Vec2::new(0.0, sign(u.cross(v))),
+        true => Vec2::new(sense.unwrap_or(sign(u.dot(v))), 0.0),
+        false => Vec2::new(0.0, sense.unwrap_or(sign(u.cross(v)))),
     };
     Some(swing(x, Some(from), to, by))
 }

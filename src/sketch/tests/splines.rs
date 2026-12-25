@@ -132,7 +132,11 @@ fn slopes_of_laws_about_splines_are_their_derivatives() {
                     Rule::Tangent(C(1), C(2)),
                 ]);
                 if !closed {
-                    s = s.with(&[Rule::Tangent(C(0), C(1))]);
+                    s = s.with(&[
+                        Rule::Curvature(C(0), C(1)),
+                        Rule::Curvature(C(3), C(0)),
+                        Rule::Tangent(C(0), C(1)),
+                    ]);
                 }
                 let mut laws = laws::Laws::new(&s).unwrap();
                 // The contacts, beside the curves and past an end.
@@ -410,6 +414,67 @@ fn each_tangent_rule_is_about_the_next_end_two_curves_share() {
     assert_eq!(solved(&s).redundant, [2]);
 }
 
+#[test]
+fn a_spline_goes_on_in_another_curve_with_its_bend() {
+    let points = [
+        (0.0, 0.0),
+        (30.0, 25.0),
+        (70.0, 20.0),
+        (100.0, 5.0),
+        (-10.0, 40.0),
+        (-40.0, 30.0),
+        (-30.0, -20.0),
+        (-60.0, -25.0),
+    ];
+    for (spline, end) in [
+        (fit(&[0, 1, 2, 3]), 0.0),
+        (control(&[0, 1, 2, 3]), 0.0),
+        (fit(&[3, 2, 1, 0]), 1.0),
+        (control(&[3, 2, 1, 0]), 1.0),
+    ] {
+        // An arc that comes in at the end of the spline, or goes out, a line and a spline.
+        for (other, at) in [
+            (arc(4, 5, 0), 1.0),
+            (line(0, 6), 0.0),
+            (fit(&[7, 6, 0]), 1.0),
+            (control(&[0, 6, 7, 5]), 0.0),
+        ] {
+            let mut s = sketch(&points, 0, &[spline.clone(), other]);
+            s.points[5] = s.points[4] + v(-(1700.0_f64.sqrt()), 0.0);
+            let out = solved(&s.with(&[Rule::Curvature(C(1), C(0))])).sketch;
+            let (p, way, bend) = look(&out, 0, end);
+            let (q, along, as_much) = look(&out, 1, at);
+            // The other way round when both start there, or both stop there.
+            let sense = if end == at { -1.0 } else { 1.0 };
+            assert!(p.dist(q) < 1e-9 && way.dist(along * sense) < 1e-9);
+            assert!(
+                (bend - as_much * sense).abs() < 1e-9,
+                "{bend} for {as_much}: {out:?}"
+            );
+        }
+    }
+    // Of two points a spline is straight, which an arc never is.
+    let s = sketch(
+        &[(0.0, 0.0), (50.0, 0.0), (0.0, 30.0), (-30.0, 30.0)],
+        0,
+        &[fit(&[0, 1]), arc(2, 3, 0)],
+    );
+    assert_eq!(conflicts(&s.with(&[Rule::Curvature(C(0), C(1))])), [[0]]);
+}
+
+#[test]
+fn what_has_to_turn_far_does_not_fly_off() {
+    // The line comes back along the spline, and has to go on in it.
+    let points = [(0.0, 0.0), (40.0, 30.0), (100.0, 0.0), (60.0, 20.0)];
+    let s = sketch(&points, 0, &[fit(&[0, 1, 2]), line(0, 3)]);
+    let out = solved(&s.with(&[Rule::Curvature(C(0), C(1))])).sketch;
+    let ways = [look(&out, 0, 0.0).1, look(&out, 1, 0.0).1];
+    assert!((ways[0] + ways[1]).norm() < 1e-9);
+    for (p, &(x, y)) in out.points.iter().zip(&points) {
+        assert!(p.dist(v(x, y)) < 200.0, "{out:?}");
+    }
+}
+
 /// How fast a spline goes at the second point it goes through, as part of its mean speed there.
 fn speed(s: &Sketch) -> f64 {
     match s.segment(0).unwrap() {
@@ -666,6 +731,12 @@ fn splines_that_mean_nothing_are_refused() {
         mirrored(C(0), C(4)),
         mirrored(C(0), C(1)),
         mirrored(C(0), C(2)),
+        // No end in common, no end at all, no spline.
+        Rule::Curvature(C(1), C(2)),
+        Rule::Curvature(C(0), C(3)),
+        Rule::Curvature(C(0), P(0)),
+        Rule::Curvature(C(0), C(6)),
+        Rule::Curvature(C(2), C(6)),
     ] {
         refused(&s.with(&[rule]));
     }
