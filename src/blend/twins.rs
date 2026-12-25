@@ -10,6 +10,11 @@ use crate::{
     topo::{Brep, EdgeId, FaceId},
 };
 
+/// [`crate::blend::chains`], under `ctx`.
+pub fn chains(ctx: &Ctx, body: &Brep) -> Result<Vec<Vec<EdgeId>>> {
+    ctx.finish(super::chains_in(ctx, body))
+}
+
 /// [`crate::blend::chamfer`], under `ctx`.
 pub fn chamfer(
     ctx: &Ctx,

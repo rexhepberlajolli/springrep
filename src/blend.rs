@@ -4364,21 +4364,15 @@ fn run_on(body: &Brep, picked: Vec<Picked>, chain_angle: f64) -> Vec<Picked> {
 /// Calls `link` with the index of the edge each new piece continues.
 fn run_from(
     body: &Brep,
-    mut out: Vec<Picked>,
+    out: Vec<Picked>,
     chain_angle: f64,
-    mut link: impl FnMut(usize),
+    link: impl FnMut(usize),
 ) -> Vec<Picked> {
-    let mut uses: HashMap<EdgeId, Vec<CoedgeId>> = HashMap::default();
-    for c in body.coedge_ids() {
-        uses.entry(body.coedge(c).edge).or_default().push(c);
-    }
-    let two_faced = |e: EdgeId| -> Option<([FaceId; 2], [CoedgeId; 2])> {
-        let cs = uses.get(&e).filter(|cs| cs.len() == 2)?;
-        let fs = [body.coedge_face(cs[0]), body.coedge_face(cs[1])];
-        (fs[0] != fs[1]).then_some((fs, [cs[0], cs[1]]))
-    };
-    let mut index: HashMap<EdgeId, usize> =
-        out.iter().enumerate().map(|(k, pk)| (pk.edge, k)).collect();
+    run_from_at(body, &edges_at(body), out, chain_angle, link)
+}
+
+/// The edges that start or end at each vertex, but for those that close on themselves.
+fn edges_at(body: &Brep) -> HashMap<VertexId, Vec<EdgeId>> {
     let mut at_vertex: HashMap<VertexId, Vec<EdgeId>> = HashMap::default();
     for e in body.edge_ids() {
         let edge = body.edge(e);
@@ -4388,6 +4382,51 @@ fn run_from(
         at_vertex.entry(edge.start).or_default().push(e);
         at_vertex.entry(edge.end).or_default().push(e);
     }
+    at_vertex
+}
+
+/// The edges of `body` between two faces, in the chains that a blend with the default settings
+/// runs along: one of a chain takes all of it.
+pub fn chains(body: &Brep) -> Vec<Vec<EdgeId>> {
+    chains_in(&Ctx::NONE, body).expect("a context never canceled")
+}
+
+fn chains_in(ctx: &Ctx, body: &Brep) -> Result<Vec<Vec<EdgeId>>> {
+    let at_vertex = edges_at(body);
+    let mut done: BTreeSet<EdgeId> = BTreeSet::new();
+    let mut chains = Vec::new();
+    for e in body.edge_ids() {
+        ctx.poll()?;
+        // One whose two sides are of one face, such as a seam, is between no two.
+        if done.contains(&e) {
+            continue;
+        }
+        let Ok(picked) = Edges::Ids(&[e]).selected(body) else {
+            continue;
+        };
+        let run = run_from_at(body, &at_vertex, picked, CHAIN_ANGLE, |_| {});
+        let chain: Vec<EdgeId> = run.iter().map(|pk| pk.edge).collect();
+        done.extend(&chain);
+        chains.push(chain);
+    }
+    Ok(chains)
+}
+
+/// [`run_from`], with [`edges_at`] of `body`.
+fn run_from_at(
+    body: &Brep,
+    at_vertex: &HashMap<VertexId, Vec<EdgeId>>,
+    mut out: Vec<Picked>,
+    chain_angle: f64,
+    mut link: impl FnMut(usize),
+) -> Vec<Picked> {
+    let two_faced = |e: EdgeId| -> Option<([FaceId; 2], [CoedgeId; 2])> {
+        let cs = Some(body.edge_uses(e)).filter(|cs| cs.len() == 2)?;
+        let fs = [body.coedge_face(cs[0]), body.coedge_face(cs[1])];
+        (fs[0] != fs[1]).then_some((fs, [cs[0], cs[1]]))
+    };
+    let mut index: HashMap<EdgeId, usize> =
+        out.iter().enumerate().map(|(k, pk)| (pk.edge, k)).collect();
     let mut k = 0;
     while k < out.len() {
         let pk = out[k].clone();

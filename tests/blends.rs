@@ -712,6 +712,31 @@ fn a_chamfer_follows_a_tangent_chain_round_a_pocket() {
 }
 
 #[test]
+fn the_edges_that_a_blend_takes_together_are_one_chain() {
+    use springrep::blend::{chains, chamfer_edges};
+    let slot = extrude(&rounded(30.0, 12.0, 5.0), &at_z(0.0), 10.0, "slot").unwrap();
+    let body = difference(&block("plate", 60.0, 40.0, 10.0), &slot);
+    // Off the corner of the plate a quarter of the pocket is left, which is open to two sides.
+    let body = body.unwrap();
+    let mut chains = chains(&body);
+    chains.sort_by_key(Vec::len);
+    let lengths: Vec<_> = chains.iter().map(Vec::len).collect();
+    assert_eq!(lengths[lengths.len() - 1], 3, "{lengths:?}");
+    assert_eq!(lengths.iter().sum::<usize>(), body.edge_ids().count());
+    let mut made = 0;
+    for chain in &chains {
+        // One of them takes as much off as all of them, unless its faces are tangent.
+        if let Ok(one) = chamfer_edges(&body, &chain[..1], 0.5, "c") {
+            let all = chamfer_edges(&body, chain, 0.5, "c").unwrap();
+            let off = measure::volume(&one) - measure::volume(&all);
+            assert!(off.abs() < 1e-9, "{off}");
+            made += 1;
+        }
+    }
+    assert_eq!(made, chains.len() - 2);
+}
+
+#[test]
 fn an_edge_two_pairs_pick_is_blended_once() {
     let pairs = [("box.end", "box.v_min"), ("box.v_min", "box.end")];
     let b = fillet(&block("box", 40.0, 30.0, 20.0), &pairs, 5.0, "f").unwrap();
