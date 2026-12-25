@@ -205,7 +205,9 @@ unknown of its own (Markowitz's order): what is left without one is a sum of oth
 if it is also true after the sketch has moved a little without it. When not all rules can be true,
 they are taken one after another, and the one that cannot join is reported with the few that it cannot
 be true with: those its slope is a sum of, and those that are broken without it, less each that is not
-needed.
+needed. `sketch::drag` pulls a point, a line or a rim towards a pointer, far more weakly than the laws
+and far more strongly than the rest stays where it is, makes the laws true again after each step, and
+takes no step that is not nearer.
 
 A periodic B-spline of any degree up to 3 is made from its knots and control points
 (`BSpline::periodic`, the first `p` points repeated after the rest and the knots a period apart at
@@ -3384,7 +3386,7 @@ its way in from face to face, which only sampling the whole body on every call w
 | `geom/`       | Curves and surfaces                                                       |
 | `topo/`       | The arena, builders, names, pcurves, facts, tolerances, similarities      |
 | `profile`     | Planar sketch profiles, point lists, regions combined, areas of curves    |
-| `sketch`      | Points, lines, circles and arcs held by rules: solved, explained          |
+| `sketch`      | Points, lines, circles and arcs held by rules: solved, dragged, explained |
 | `primitive`   | Block, cylinder, sphere, ellipsoid, torus, cone; a height-field block     |
 | `sweep`       | Profiles extruded, turned, along legs, a helix or a curve; moving solids  |
 | `loft`        | Solids skinned through planar sections                                    |

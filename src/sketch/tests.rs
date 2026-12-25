@@ -3,7 +3,7 @@ use super::{
     Item::{Curve as C, Point as P},
     *,
 };
-use crate::Error;
+use crate::{Error, tol::RESOLVED};
 
 fn v(x: f64, y: f64) -> Vec2 {
     Vec2::new(x, y)
@@ -491,8 +491,9 @@ fn slopes_are_the_derivatives_of_the_laws() {
     ]);
     let laws = laws::Laws::new(&s).unwrap();
     let x = laws.start.clone();
+    let reach = laws::Law::new(vec![(2.0, laws::Measure::Reach(v(3.0, 3.0), 4))], 0.0);
     let turn = laws.turning(&Rule::Vertical(C(4), None)).unwrap();
-    let mut all = vec![turn];
+    let mut all = vec![reach, turn];
     all.extend(laws.own());
     all.extend(s.rules.iter().flat_map(|r| laws.of(r).unwrap()));
     for law in &all {
@@ -864,6 +865,160 @@ fn a_free_radius_does_not_turn_corners_inside_out() {
     }
 }
 
+fn drag_point(s: &Sketch, point: usize, to: (f64, f64)) -> Sketch {
+    drag(
+        s,
+        &Pull::Point {
+            point,
+            to: v(to.0, to.1),
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_dragged_corner_takes_along_only_what_it_has_to() {
+    let s = solved(&Plate::without(&[Plate::WIDTH, Plate::HEIGHT])).sketch;
+    // Its top right corner by the end of the right side. The left end of the plate stays.
+    let mut at = s;
+    for (x, y) in [(610.0, 360.0), (700.0, 300.0), (650.0, 500.0)] {
+        at = drag_point(&at, 3, (x, y));
+        assert_at(&at, &Plate::points(x, y + 30.0, 30.0));
+    }
+}
+
+#[test]
+fn a_pointer_out_of_reach_is_followed_as_near_as_possible() {
+    // A point on a circle follows the pointer round it.
+    let on = sketch(&[(0.0, 0.0), (100.0, 0.0)], 1, &[circle(0, 100.0)]).with(&[
+        Rule::Radius {
+            a: C(0),
+            value: 100.0,
+        },
+        Rule::Coincident(P(1), C(0)),
+    ]);
+    for (x, y) in [(300.0, 400.0), (30.0, 40.0), (3000.0, 4000.0)] {
+        let near = drag_point(&on, 1, (x, y)).points[1];
+        assert!(near.dist(v(60.0, 80.0)) < 1e-3, "{near:?}");
+    }
+    // An arm of two parts reaches 150. Stretched, it still goes round with the pointer.
+    let arm = sketch(
+        &[(0.0, 0.0), (80.0, 60.0), (130.0, 60.0)],
+        1,
+        &[line(0, 1), line(1, 2)],
+    )
+    .with(&[length(C(0), 100.0), length(C(1), 50.0)]);
+    let mut at = arm;
+    for (x, y) in [(300.0, 0.0), (180.0, 240.0), (0.0, 500.0), (-90.0, 120.0)] {
+        at = drag_point(&at, 2, (x, y));
+        let far = v(x, y).norm();
+        let end = v(x, y) * (150.0 / far);
+        assert!(
+            at.points[2].dist(end) < 1e-3,
+            "{:?} for {end:?}",
+            at.points[2]
+        );
+        assert!((at.radius(0) - 100.0).abs() < 1e-9 && (at.radius(1) - 50.0).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn nothing_is_dragged_inside_out() {
+    let corners = [(0.0, 0.0), (60.0, 0.0), (60.0, 40.0), (0.0, 40.0)];
+    let sides: Vec<Curve> = (0..4).map(|k| line(k, (k + 1) % 4)).collect();
+    let rect = sketch(&corners, 1, &sides).with(&[
+        Rule::Horizontal(C(0), None),
+        Rule::Vertical(C(1), None),
+        Rule::Horizontal(C(2), None),
+        Rule::Vertical(C(3), None),
+    ]);
+    // Past its left side: as thin as it can be, and as high as the pointer wants.
+    let thin = drag_point(&rect, 2, (-50.0, 70.0));
+    let least = RESOLVED;
+    assert_at(
+        &thin,
+        &[(0.0, 0.0), (least, 0.0), (least, 70.0), (0.0, 70.0)],
+    );
+    // No thinner either where there is a little left between it and that side.
+    let near = drag_point(&rect, 2, (0.2 * least, 40.0));
+    assert!((near.points[2].x - least).abs() < 1e-8, "{near:?}");
+    // From there it follows back.
+    let back = drag_point(&thin, 2, (30.0, 20.0));
+    assert_at(&back, &[(0.0, 0.0), (30.0, 0.0), (30.0, 20.0), (0.0, 20.0)]);
+    // A line with nothing said of it can turn, so its end passes the other, which stays.
+    let free = sketch(&[(0.0, 0.0), (50.0, 0.0)], 0, &[line(0, 1)]);
+    assert_at(
+        &drag_point(&free, 1, (-20.0, 0.0)),
+        &[(0.0, 0.0), (-20.0, 0.0)],
+    );
+}
+
+#[test]
+fn curves_are_dragged_by_the_place_they_are_held_at() {
+    let points = [(0.0, 0.0), (100.0, 0.0), (300.0, 0.0), (7.0, 9.0)];
+    let s = sketch(&points, 0, &[line(0, 1), circle(2, 20.0)]);
+    // A line goes along whole.
+    let to = v(30.0, 40.0);
+    let out = drag(
+        &s,
+        &Pull::Line {
+            line: 0,
+            at: 0.25,
+            to,
+        },
+    )
+    .unwrap();
+    assert_at(&out, &[(5.0, 40.0), (105.0, 40.0), points[2], points[3]]);
+    // What it is not tied to is not touched.
+    assert_eq!(out.points[3], s.points[3]);
+    // At the limit it stops, so that what it gives can be dragged on.
+    let far = sketch(
+        &[(LIMIT - 200.0, 0.0), (LIMIT - 100.0, 0.0)],
+        0,
+        &[line(0, 1)],
+    );
+    let hold = |s: &Sketch, x: f64| {
+        let to = v(x, 0.0);
+        drag(
+            s,
+            &Pull::Line {
+                line: 0,
+                at: 0.0,
+                to,
+            },
+        )
+        .unwrap()
+    };
+    let back = hold(&hold(&far, LIMIT), LIMIT - 300.0);
+    assert!(
+        back.points[0].dist(v(LIMIT - 300.0, 0.0)) < 1e-6,
+        "{back:?}"
+    );
+    // A circle grows by its rim, and moves only when its radius is given.
+    let rim = |s: &Sketch, x: f64| {
+        drag(
+            s,
+            &Pull::Rim {
+                curve: 1,
+                to: v(x, 0.0),
+            },
+        )
+        .unwrap()
+    };
+    let grown = rim(&s, 350.0);
+    assert!((grown.radius(1) - 50.0).abs() < 1e-6);
+    assert!(grown.points[2] == v(300.0, 0.0));
+    let moved = rim(
+        &s.with(&[Rule::Radius {
+            a: C(1),
+            value: 20.0,
+        }]),
+        350.0,
+    );
+    assert!((moved.radius(1) - 20.0).abs() < 1e-9);
+    assert!(moved.points[2].dist(v(330.0, 0.0)) < 1e-6);
+}
+
 #[test]
 fn points_that_are_one_are_one_to_the_bit() {
     let points = [
@@ -893,6 +1048,7 @@ fn points_that_are_one_are_one_to_the_bit() {
     };
     let out = solved(&s).sketch;
     same(&out);
+    same(&drag_point(&out, 3, (71.3, 12.9)));
 }
 
 #[test]
@@ -925,6 +1081,8 @@ fn what_means_nothing_is_refused() {
         let mut s = s.clone();
         s.points[3].y = bad;
         assert!(refused(&s).starts_with("point 3"));
+        let to = v(bad, 0.0);
+        assert!(drag(&sketch(&points, 0, &[]), &Pull::Point { point: 0, to }).is_err());
     }
     for curve in [
         line(0, 0),
@@ -1002,6 +1160,30 @@ fn what_means_nothing_is_refused() {
     ] {
         refused(&s.with(&[rule]));
     }
+    // A drag of what is not there, or of what is not solved.
+    let to = v(1.0, 1.0);
+    for pull in [
+        Pull::Point { point: 4, to },
+        Pull::Line {
+            line: 1,
+            at: 0.5,
+            to,
+        },
+        Pull::Line {
+            line: 0,
+            at: 1.5,
+            to,
+        },
+        Pull::Rim { curve: 0, to },
+        Pull::Rim { curve: 7, to },
+    ] {
+        assert!(
+            matches!(drag(&s, &pull), Err(Error::InvalidInput(_))),
+            "{pull:?}"
+        );
+    }
+    let both = [length(C(0), 5.0), length(C(0), 6.0)];
+    assert!(drag(&s.with(&both), &Pull::Point { point: 0, to }).is_err());
 }
 
 #[test]

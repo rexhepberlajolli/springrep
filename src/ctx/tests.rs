@@ -13,7 +13,7 @@ use crate::{
     primitive,
     profile::{NamedSegment, Profile, Segment},
     sheet::Corners,
-    sketch::{Curve, Item, Rule, Sketch},
+    sketch::{Curve, Item, Pull, Rule, Sketch},
     sweep::Motion,
     sweep::extrude,
     topo::{Brep, FaceId},
@@ -601,6 +601,11 @@ fn a_sketch_canceled_at_any_poll_is_canceled_or_the_plain_sketch() {
     let mut torn = sketch.clone();
     torn.rules.push(length(0, 60.0));
     canceled_anywhere("conflict", |ctx| super::sketch::solve(ctx, &torn));
+    let pull = Pull::Point {
+        point: 2,
+        to: Vec2::new(90.0, 80.0),
+    };
+    canceled_anywhere("drag", |ctx| super::sketch::drag(ctx, &sketch, &pull));
 }
 
 #[test]

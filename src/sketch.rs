@@ -13,12 +13,13 @@
 //! platform, and the work is counted, not timed.
 
 mod conflict;
+mod drag;
 mod laws;
 mod model;
 mod report;
 mod sparse;
 
-use crate::{Result, ctx::Ctx, math::Vec2};
+use crate::{Result, ctx::Ctx, error::invalid, math::Vec2};
 use model::Model;
 
 /// The farthest a point can be from the zero along either axis, and the greatest radius and distance, in mm.
@@ -164,6 +165,27 @@ pub struct Solved {
     pub redundant: Vec<usize>,
 }
 
+/// Something a pointer holds, and where the pointer is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pull {
+    Point {
+        point: usize,
+        to: Vec2,
+    },
+    /// A line, by the place `at` of the way from its start, 0, to its end, 1.
+    Line {
+        line: usize,
+        at: f64,
+        to: Vec2,
+    },
+    /// A circle or an arc by its rim: its radius changes, and only where that cannot, its centre.
+    /// By its centre it is a point.
+    Rim {
+        curve: usize,
+        to: Vec2,
+    },
+}
+
 /// Moves the points of `sketch` as little as it takes to make its rules true.
 ///
 /// What means nothing is [`Error::InvalidInput`](crate::Error::InvalidInput): numbers past
@@ -186,6 +208,26 @@ pub(crate) fn solve_in(ctx: &Ctx, sketch: &Sketch) -> Result<Outcome> {
         },
     };
     model.report(sketch, &x).map(Outcome::Solved)
+}
+
+/// Moves `sketch`, whose rules are true, so that what `pull` holds is as near to the pointer as the
+/// rules allow, and the rest where it was as far as that leaves it. No curve goes to nothing or
+/// inside out on the way: one that would stops at [`tol::RESOLVED`](crate::tol::RESOLVED).
+///
+/// Refuses what [`solve`] refuses, and a sketch whose rules are not true and cannot be made so.
+pub fn drag(sketch: &Sketch, pull: &Pull) -> Result<Sketch> {
+    drag_in(&Ctx::NONE, sketch, pull)
+}
+
+/// [`drag`], polling `ctx` as it goes.
+pub(crate) fn drag_in(ctx: &Ctx, sketch: &Sketch, pull: &Pull) -> Result<Sketch> {
+    let model = Model::new(ctx, sketch)?;
+    let all: Vec<usize> = (0..sketch.rules.len()).collect();
+    let Some(x) = model.attempt(&model.start, &all)? else {
+        return invalid("a sketch whose rules are not true cannot be dragged");
+    };
+    let x = model.follow(sketch, &x, pull)?;
+    Ok(placed(sketch, &model, &x))
 }
 
 /// `sketch` with the numbers `x`.

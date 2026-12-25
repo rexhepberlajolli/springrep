@@ -15,6 +15,8 @@ pub(super) type Span = (usize, usize);
 pub(super) enum Measure {
     Number(Var),
     Length(Span),
+    /// How far a point is from a place that stays.
+    Reach(Vec2, usize),
     /// How far a point lies to the left of the line along a span.
     Beside(usize, Span),
     /// How far the first span goes along the second.
@@ -82,6 +84,11 @@ impl Measure {
                 let (u, length) = along(x, span);
                 pull(span.0, -u);
                 pull(span.1, u);
+                length
+            }
+            Measure::Reach(from, p) => {
+                let (u, length) = unit(point(x, p) - from);
+                pull(p, u);
                 length
             }
             Measure::Beside(p, line) => {
