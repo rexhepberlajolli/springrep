@@ -187,8 +187,9 @@ knows the curves round it and the side of each it lies on. `Areas::joined` walks
 once, over the edges they share, and gives one profile for each set connected along edges. The work
 is counted, not timed, and input past a fixed amount is refused, the same everywhere.
 
-A sketch of points, lines, circles and arcs can be held by rules (`sketch`): each rule is one or more
-laws, sums of measures such as a length or how far a point is beside a line, each with its slopes.
+A sketch of points, lines, circles, arcs and splines can be held by rules (`sketch`): each rule is
+one or more laws, sums of measures such as a length or how far a point is beside a line, each with
+its slopes.
 `sketch::solve` moves the numbers of the sketch, two for each point and a radius for each circle and
 arc, the shortest way to where all laws are true, by Levenberg and Marquardt's damped least squares.
 Numbers that a law makes one are one unknown, and the laws fall apart into sets with no unknown in
@@ -199,6 +200,11 @@ there. Angles are the swing of a line's end, twice the sine of half the angle, w
 opposite direction, so that no rule is met the wrong way round. No step turns a line back on itself,
 takes a radius to nothing or an arc past its ends, and one that nearly would is taken again with those
 sizes kept.
+
+A spline of a sketch goes through its points (`Curve::Fit`), at chord lengths and with the slope of
+the cubic through four points at each end, or is pulled by them (`Curve::Control`), with knots a unit
+apart; one that ends at its first point is periodic. `Sketch::segment` gives it as a segment of a
+profile, and that is the one definition of it.
 
 What can still move is read from the slopes of the laws, reduced by one another until each has an
 unknown of its own (Markowitz's order): what is left without one is a sum of others and adds nothing,
@@ -212,7 +218,7 @@ takes no step that is not nearer.
 A periodic B-spline of any degree up to 3 is made from its knots and control points
 (`BSpline::periodic`, the first `p` points repeated after the rest and the knots a period apart at
 both ends) or from a control polygon alone (`BSpline::periodic_uniform`, one unit knot span to each
-point). A periodic quadratic on a square is four parabolic arcs, each from one side's middle to the
+point; `BSpline::clamped_uniform` is the open one, from the first point to the last). A periodic quadratic on a square is four parabolic arcs, each from one side's middle to the
 next; as a profile segment it is a closed loop on its own, and extruded or turned it gives a side
 closed round on itself, which a seam cuts as on any periodic surface.
 
@@ -3386,7 +3392,7 @@ its way in from face to face, which only sampling the whole body on every call w
 | `geom/`       | Curves and surfaces                                                       |
 | `topo/`       | The arena, builders, names, pcurves, facts, tolerances, similarities      |
 | `profile`     | Planar sketch profiles, point lists, regions combined, areas of curves    |
-| `sketch`      | Points, lines, circles and arcs held by rules: solved, dragged, explained |
+| `sketch`      | Points, lines, arcs and splines held by rules: solved, dragged, explained |
 | `primitive`   | Block, cylinder, sphere, ellipsoid, torus, cone; a height-field block     |
 | `sweep`       | Profiles extruded, turned, along legs, a helix or a curve; moving solids  |
 | `loft`        | Solids skinned through planar sections                                    |

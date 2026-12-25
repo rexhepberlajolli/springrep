@@ -1,5 +1,5 @@
-//! Sketches held by rules: points, and the lines, circles and arcs on them, moved as little as it
-//! takes to make every rule true.
+//! Sketches held by rules: points, and the lines, circles, arcs and splines on them, moved as little
+//! as it takes to make every rule true.
 //!
 //! A sketch is numbers, two for each point and a radius for each circle and arc, and a rule is
 //! equations between them. Points that are to be one point are one pair of numbers, so an outline
@@ -9,8 +9,8 @@
 //! itself, a radius goes to nothing or an arc opens past its ends is not taken, and a sketch that
 //! could only be solved that way is not solved.
 //!
-//! Only sums, products, quotients and square roots are used, which are the same to the bit on every
-//! platform, and the work is counted, not timed.
+//! Solving uses only sums, products, quotients and square roots, which are the same to the bit on
+//! every platform, and its work is counted, not timed.
 
 mod conflict;
 mod drag;
@@ -18,9 +18,13 @@ mod laws;
 mod model;
 mod report;
 mod sparse;
+mod spline;
 
-use crate::{Result, ctx::Ctx, error::invalid, math::Vec2};
+use std::f64::consts::TAU;
+
+use crate::{Result, ctx::Ctx, error::invalid, math::Vec2, profile::Segment};
 use model::Model;
+use spline::Spline;
 
 /// The farthest a point can be from the zero along either axis, and the greatest radius and distance, in mm.
 pub const LIMIT: f64 = 1e6;
@@ -40,7 +44,7 @@ pub struct Sketch {
 }
 
 /// A curve on points of its sketch.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Curve {
     Line {
         from: usize,
@@ -55,6 +59,25 @@ pub enum Curve {
         centre: usize,
         from: usize,
         to: usize,
+    },
+    /// A spline through points, each named once: [`BSpline::interpolate_bessel`]. When the last is
+    /// also the first it is closed and as smooth there as everywhere:
+    /// [`BSpline::interpolate_periodic`]. Two points give a line.
+    ///
+    /// [`BSpline::interpolate_bessel`]: crate::geom::BSpline::interpolate_bessel
+    /// [`BSpline::interpolate_periodic`]: crate::geom::BSpline::interpolate_periodic
+    Fit {
+        through: Vec<usize>,
+    },
+    /// A cubic spline that points pull at, each named once, or a lower degree with fewer than four:
+    /// from the first to the last, [`BSpline::clamped_uniform`]. When the last is also the first it
+    /// is closed and smooth all round, and goes through none of them:
+    /// [`BSpline::periodic_uniform`].
+    ///
+    /// [`BSpline::clamped_uniform`]: crate::geom::BSpline::clamped_uniform
+    /// [`BSpline::periodic_uniform`]: crate::geom::BSpline::periodic_uniform
+    Control {
+        points: Vec<usize>,
     },
 }
 
@@ -77,7 +100,7 @@ pub enum Axis {
 /// several sides, senses or directions, it means the one the sketch has.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Rule {
-    /// Two points are one, or a point lies on a curve.
+    /// Two points are one, or a point lies on a curve that is no spline.
     Coincident(Item, Item),
     /// A line, or two points, along the first axis.
     Horizontal(Item, Option<Item>),
@@ -184,6 +207,52 @@ pub enum Pull {
         curve: usize,
         to: Vec2,
     },
+}
+
+impl Sketch {
+    /// The curve numbered `curve` as it is in a profile: exactly the one the rules are about.
+    pub fn segment(&self, curve: usize) -> Result<Segment> {
+        let Some(of) = self.curves.get(curve) else {
+            return invalid(format!("there is no curve {curve}"));
+        };
+        let spline = Spline::of(of)?;
+        let named = match *of {
+            Curve::Line { from, to } => vec![from, to],
+            Curve::Circle { centre, .. } => vec![centre],
+            Curve::Arc { centre, from, to } => vec![centre, from, to],
+            _ => spline.iter().flat_map(|s| s.points.clone()).collect(),
+        };
+        if let Some(p) = named.iter().find(|&&p| p >= self.points.len()) {
+            return invalid(format!("there is no point {p}"));
+        }
+        let at = |p: usize| self.points[p];
+        Ok(match (of, spline) {
+            (_, Some(spline)) if spline.points.len() > 2 => Segment::Spline {
+                curve: spline.curve(at)?,
+                reversed: false,
+            },
+            (&Curve::Circle { centre, radius }, _) => Segment::Circle {
+                center: at(centre),
+                radius,
+                ccw: true,
+            },
+            (&Curve::Arc { centre, from, to }, _) => {
+                let way = |p| at(p) - at(centre);
+                let angle = |d: Vec2| d.y.atan2(d.x);
+                let start = angle(way(from));
+                Segment::Arc {
+                    center: at(centre),
+                    radius: 0.5 * (way(from).norm() + way(to).norm()),
+                    start,
+                    sweep: (angle(way(to)) - start).rem_euclid(TAU),
+                }
+            }
+            _ => Segment::Line {
+                a: at(named[0]),
+                b: at(named[1]),
+            },
+        })
+    }
 }
 
 /// Moves the points of `sketch` as little as it takes to make its rules true.

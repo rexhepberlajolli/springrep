@@ -50,13 +50,13 @@ impl Pull {
             [(2 * p, to.x), (2 * p + 1, to.y)]
                 .map(|(v, to)| Law::new(vec![(1.0, Measure::Number(v))], to))
         };
-        let curve = |k: usize| sketch.curves.get(k).copied().zip(model.radii.get(k));
+        let curve = |k: usize| sketch.curves.get(k).zip(model.radii.get(k));
         match *self {
             Pull::Point { point, .. } if point < sketch.points.len() => {
                 Ok(place(point, to).to_vec())
             }
             Pull::Line { line, at, .. } if (0.0..=1.0).contains(&at) => match curve(line) {
-                Some((Curve::Line { from, to: end }, _)) => {
+                Some((&Curve::Line { from, to: end }, _)) => {
                     let d = vector(x, (from, end));
                     let laws = [place(from, to - d * at), place(end, to + d * (1.0 - at))];
                     Ok(laws.concat())
@@ -64,7 +64,7 @@ impl Pull {
                 _ => invalid(format!("{self:?} is not about a line")),
             },
             Pull::Rim { curve: k, .. } => match curve(k) {
-                Some((Curve::Circle { centre, .. } | Curve::Arc { centre, .. }, &Some(r))) => {
+                Some((&(Curve::Circle { centre, .. } | Curve::Arc { centre, .. }), &Some(r))) => {
                     let parts = vec![
                         (1.0, Measure::Reach(to, centre)),
                         (-1.0, Measure::Number(r)),

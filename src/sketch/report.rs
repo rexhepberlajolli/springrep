@@ -30,6 +30,7 @@ impl Model<'_> {
                 Curve::Line { from, to } => vec![from, to],
                 Curve::Circle { centre, .. } => vec![centre],
                 Curve::Arc { centre, from, to } => vec![centre, from, to],
+                Curve::Fit { through: ref all } | Curve::Control { points: ref all } => all.clone(),
             };
             points.into_iter().any(|p| points_move[p]) || radius.is_some_and(moves)
         };

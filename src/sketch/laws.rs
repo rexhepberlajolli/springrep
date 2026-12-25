@@ -1,7 +1,9 @@
 //! The rules of a sketch as equations. A law says what a sum of measures has to come to, in mm, and
 //! gives its slope along every number of the sketch. A new kind of curve brings measures of its own.
 
-use super::{Axis, Curve, Item, LIMIT, NOTHING, Rule, Sketch};
+use std::rc::Rc;
+
+use super::{Axis, Curve, Item, LIMIT, NOTHING, Rule, Sketch, spline::Spline};
 use crate::{Result, error::invalid, math::Vec2};
 
 /// A number of a sketch: `2p` and `2p + 1` are the coordinates of point `p`, then comes a radius for
@@ -175,12 +177,13 @@ impl Law {
 }
 
 /// What a rule can be about.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Thing {
     Point(usize),
     Line(Span),
     /// A circle or an arc: its centre and its radius.
     Round(usize, Var),
+    Bent(Rc<Spline>),
 }
 
 /// The equations of a sketch. Sides, senses and directions are taken from how it is now.
@@ -190,6 +193,8 @@ pub(super) struct Laws<'a> {
     pub(super) start: Vec<f64>,
     /// For each curve the number that is its radius, where it has one.
     pub(super) radii: Vec<Option<Var>>,
+    /// The splines among the curves.
+    splines: Vec<Option<Rc<Spline>>>,
     /// One point of each set that is to be one point.
     first: Vec<usize>,
     /// For each curve the points on it, its own ends first.
@@ -212,9 +217,20 @@ impl<'a> Laws<'a> {
         }
         sketch.still.iter().try_for_each(|&p| known(p))?;
         let mut radii = Vec::with_capacity(sketch.curves.len());
+        let mut splines = Vec::with_capacity(sketch.curves.len());
         for (k, curve) in sketch.curves.iter().enumerate() {
             let far = |a: usize, b: usize| (sketch.points[a] - sketch.points[b]).norm();
+            let spline = Spline::of(curve)?;
             let (sizes, radius) = match *curve {
+                Curve::Fit { .. } | Curve::Control { .. } => {
+                    let spline = spline.iter();
+                    spline
+                        .clone()
+                        .flat_map(|s| &s.points)
+                        .try_for_each(|&p| known(p))?;
+                    let steps = spline.flat_map(|s| s.steps()).map(|(a, b)| far(a, b));
+                    ([steps.fold(f64::INFINITY, f64::min); 2], None)
+                }
                 Curve::Line { from, to } => {
                     [from, to].into_iter().try_for_each(known)?;
                     ([far(from, to); 2], None)
@@ -239,11 +255,13 @@ impl<'a> Laws<'a> {
                 start.push(r);
                 start.len() - 1
             }));
+            splines.push(spline.map(Rc::new));
         }
         let mut laws = Laws {
             sketch,
             start,
             radii,
+            splines,
             first: (0..sketch.points.len()).collect(),
             on: Vec::new(),
         };
@@ -268,7 +286,7 @@ impl<'a> Laws<'a> {
             .iter()
             .map(|c| match *c {
                 Curve::Line { from, to } | Curve::Arc { from, to, .. } => vec![from, to],
-                Curve::Circle { .. } => Vec::new(),
+                _ => Vec::new(),
             })
             .collect();
         for rule in &self.sketch.rules {
@@ -292,6 +310,10 @@ impl<'a> Laws<'a> {
             Item::Point(p) if p < self.sketch.points.len() => Ok(Thing::Point(p)),
             Item::Curve(k) if k < self.sketch.curves.len() => Ok(match self.sketch.curves[k] {
                 Curve::Line { from, to } => Thing::Line((from, to)),
+                Curve::Fit { .. } | Curve::Control { .. } => match &self.splines[k] {
+                    Some(spline) => Thing::Bent(spline.clone()),
+                    None => return invalid(format!("there is no {item:?}")),
+                },
                 Curve::Circle { centre, .. } | Curve::Arc { centre, .. } => {
                     Thing::Round(centre, self.radii[k].unwrap_or_default())
                 }
@@ -350,7 +372,7 @@ impl<'a> Laws<'a> {
 
     /// The equations of a rule.
     pub(super) fn of(&self, rule: &Rule) -> Result<Vec<Law>> {
-        use Thing::{Line, Point, Round};
+        use Thing::{Bent, Line, Point, Round};
         let items = rule.items();
         let of = |k: usize| self.thing(items[k]);
         for (k, a) in items.iter().enumerate() {
@@ -488,6 +510,7 @@ impl<'a> Laws<'a> {
             Rule::Fix(a) => match (a, of(0)?) {
                 (_, Point(p)) => self.stay(p).to_vec(),
                 (_, Line((a, b))) => [a, b].map(|p| self.stay(p)).concat(),
+                (_, Bent(s)) => s.points.iter().flat_map(|&p| self.stay(p)).collect(),
                 (Item::Curve(k), Round(c, r)) => {
                     let mut out = self.stay(c).to_vec();
                     match self.sketch.curves[k] {

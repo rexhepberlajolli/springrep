@@ -5,6 +5,8 @@ use super::{
 };
 use crate::{Error, tol::RESOLVED};
 
+mod splines;
+
 fn v(x: f64, y: f64) -> Vec2 {
     Vec2::new(x, y)
 }
@@ -65,6 +67,7 @@ impl Sketch {
             Curve::Circle { radius, .. } => radius,
             Curve::Arc { centre, from, .. } => self.points[centre].dist(self.points[from]),
             Curve::Line { from, to } => self.points[from].dist(self.points[to]),
+            _ => panic!("a spline has no radius"),
         }
     }
 }

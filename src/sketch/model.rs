@@ -6,6 +6,7 @@ use super::{
     Curve, LIMIT, NOTHING, Rule, Sketch,
     laws::{Law, Laws, Measure, Span, Tie, Var, point, vector},
     sparse::{Plan, Row},
+    spline::Spline,
 };
 use crate::{Error, Result, ctx::Ctx};
 
@@ -112,6 +113,11 @@ impl<'a> Model<'a> {
                 Curve::Line { from, to } => sizes.push(Size::Line((from, to))),
                 Curve::Arc { centre, from, to } => sizes.push(Size::Sweep(centre, (from, to))),
                 Curve::Circle { .. } => (),
+                Curve::Fit { .. } | Curve::Control { .. } => {
+                    let spline = Spline::of(curve)?;
+                    let steps = spline.iter().flat_map(|s| s.steps());
+                    sizes.extend(steps.map(Size::Line));
+                }
             }
             sizes.extend(radius.map(Size::Radius));
         }

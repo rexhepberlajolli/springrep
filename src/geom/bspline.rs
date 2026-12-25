@@ -1039,6 +1039,16 @@ impl BSpline {
         let ctrl = (0..n + degree).map(|i| points[i % n]).collect();
         BSpline::periodic(degree, knots, ctrl)
     }
+
+    /// The open uniform spline of `degree` (1 to 3) that starts at the first control point and ends
+    /// at the last, its inner knots a unit apart.
+    pub fn clamped_uniform(degree: usize, points: &[Vec3]) -> Result<BSpline> {
+        let last = points.len().saturating_sub(degree);
+        let knots = (0..=points.len() + degree)
+            .map(|i| i.saturating_sub(degree).min(last) as f64)
+            .collect();
+        BSpline::new(degree, knots, points.to_vec())
+    }
 }
 
 pub(crate) fn chord_params(points: &[Vec3], closed: bool) -> Result<Vec<f64>> {
