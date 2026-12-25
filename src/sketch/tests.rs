@@ -590,6 +590,31 @@ fn a_line_that_has_to_turn_far_does_not_fly_off() {
 }
 
 #[test]
+fn a_rule_is_also_tried_from_where_the_sketch_began() {
+    // With the rules before it, the lines are where the last one crushes them.
+    let points = [
+        (0.0, 0.0),
+        (-16.0, 58.0),
+        (153.0, -224.0),
+        (-116.784_658_723_959_75, -195.693_853_720_497_8),
+    ];
+    let s = sketch(&points, 1, &[arc(2, 0, 3), line(1, 0), line(2, 1)]);
+    let out = solved(&s.with(&[
+        Rule::Vertical(C(2), None),
+        Rule::Vertical(C(1), None),
+        Rule::Midpoint {
+            point: P(3),
+            of: C(1),
+        },
+        along(C(2), None, V, 45.0),
+    ]));
+    assert_at(
+        &out.sketch,
+        &[(0.0, 0.0), (0.0, 60.0), (0.0, 15.0), (0.0, 30.0)],
+    );
+}
+
+#[test]
 fn a_steep_line_is_turned_level_and_not_crushed() {
     for (x, y) in [(3.0, 100.0), (0.0, 100.0), (-3.0, -100.0)] {
         let s = sketch(&[(0.0, 0.0), (x, y)], 1, &[line(0, 1)]);

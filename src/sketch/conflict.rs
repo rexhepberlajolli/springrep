@@ -130,8 +130,11 @@ impl Model<'_> {
     /// of them it cannot be true with.
     fn join(&self, x: &[f64], on: &[usize], rule: usize) -> Result<Joined<Vec<usize>>> {
         let with = |few: &[usize]| self.attempt(x, few);
-        if let Some(y) = with(&[on, &[rule]].concat())? {
-            return Ok(Ok(y));
+        let all = [on, &[rule]].concat();
+        for from in [x, &self.start] {
+            if let Some(y) = self.attempt(from, &all)? {
+                return Ok(Ok(y));
+            }
         }
         // From the rule and those it depends on, take in the one that is broken most until nothing
         // is found.
