@@ -1010,6 +1010,25 @@ impl<'a> Laws<'a> {
                 }
                 out
             }
+            ((_, Thing::Bent(a)), (_, Thing::Bent(b)))
+                if (a.fit, a.closed, a.points.len()) == (b.fit, b.closed, b.points.len()) =>
+            {
+                // A closed one can start anywhere, so it is taken from the point that is nearest.
+                let (closed, a, mut b) = (a.closed, &a.points, b.points.clone());
+                if closed {
+                    let near = |&k: &usize, &l: &usize| off(a[0], b[k]).total_cmp(&off(a[0], b[l]));
+                    let first = (0..b.len()).min_by(near)?;
+                    b.rotate_left(first);
+                }
+                let mut back = b.clone();
+                back.reverse();
+                if closed {
+                    back.rotate_right(1);
+                }
+                let sum = |b: &[usize]| a.iter().zip(b).map(|(&p, &q)| off(p, q)).sum::<f64>();
+                let b = if sum(&back) < sum(&b) { back } else { b };
+                a.iter().zip(b).flat_map(|(&p, q)| pair(p, q)).collect()
+            }
             _ => return None,
         })
     }

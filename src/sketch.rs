@@ -127,8 +127,9 @@ pub enum Rule {
     Concentric(Item, Item),
     /// A point halfway between the ends of a line.
     Midpoint { point: Item, of: Item },
-    /// Two points, lines, circles or arcs, the mirror image of each other in the line `over`. Of
-    /// lines and arcs the ends are too.
+    /// Two points, lines, circles or arcs, the mirror image of each other in the line `over`, or two
+    /// splines of one kind and as many points. Of lines and arcs the ends are too, and of splines
+    /// the points.
     Symmetric { a: Item, b: Item, over: Item },
     /// A point or a curve with its ends stays where it is.
     Fix(Item),

@@ -582,6 +582,43 @@ fn curves_that_can_touch_are_found_to() {
 }
 
 #[test]
+fn splines_are_mirrored_point_by_point() {
+    // The second starts elsewhere and goes round the other way.
+    let half = [(10.0, 0.0), (40.0, 5.0), (45.0, 50.0), (12.0, 40.0)];
+    let mut points = vec![(0.0, 0.0), (0.0, 10.0)];
+    points.extend(half);
+    points.extend([(-44.0, 47.0), (-42.0, 5.0), (-8.0, 1.0), (-12.0, 44.0)]);
+    let one = [2, 3, 4, 5];
+    for (closed, two, pairs) in [
+        (false, [8, 7, 6, 9], [8, 7, 6, 9]),
+        (false, [9, 6, 7, 8], [8, 7, 6, 9]),
+        (true, [6, 9, 8, 7], [8, 7, 6, 9]),
+        (true, [6, 7, 8, 9], [8, 7, 6, 9]),
+    ] {
+        for make in [fit, control] {
+            let of = |points: [usize; 4]| {
+                let first = closed.then_some(points[0]);
+                make(&points.into_iter().chain(first).collect::<Vec<_>>())
+            };
+            let s = sketch(&points, 2, &[line(0, 1), of(one), of(two)]);
+            let rule = Rule::Symmetric {
+                a: C(1),
+                b: C(2),
+                over: C(0),
+            };
+            let out = solved(&s.with(&[rule]));
+            for (a, b) in one.into_iter().zip(pairs) {
+                let (a, b) = (out.sketch.points[a], out.sketch.points[b]);
+                assert!(a.dist(v(-b.x, b.y)) < 1e-9, "{a:?} and {b:?}");
+            }
+            let image = look(&out.sketch, 1, 0.3).0;
+            assert!(off(&out.sketch, 2, v(-image.x, image.y)) < 1e-6);
+            assert_eq!(out.freedom, 8);
+        }
+    }
+}
+
+#[test]
 fn a_fixed_spline_stays_and_what_is_already_on_it_adds_nothing() {
     let points = [(0.0, 0.0), (30.0, 25.0), (70.0, 20.0), (100.0, 5.0)];
     for spline in [fit(&[0, 1, 2, 3, 0]), control(&[0, 1, 2, 3])] {
@@ -728,7 +765,7 @@ fn splines_that_mean_nothing_are_refused() {
         },
         length(C(0), 50.0),
         apart(P(5), Some(C(0)), 5.0),
-        mirrored(C(0), C(4)),
+        // Of another kind, and not of as many points.
         mirrored(C(0), C(1)),
         mirrored(C(0), C(2)),
         // No end in common, no end at all, no spline.
