@@ -121,8 +121,13 @@ impl Measure {
                 } else {
                     (2.0 * (1.0 - cos)).sqrt().copysign(sin)
                 };
-                // Never flat, or a span in the opposite direction would stay there.
-                let rate = arm * (0.5 * (1.0 + cos)).max(0.01).sqrt();
+                // Past a right angle steeper than it is, so that a step goes no farther than the span is
+                // long: it would fly off, and in the opposite direction, where it is flat, stay.
+                let rate = arm
+                    * match cos > 0.0 {
+                        true => (0.5 * (1.0 + cos)).sqrt(),
+                        false => swing.abs(),
+                    };
                 let lever = |length: f64| if length > 0.0 { rate / length } else { 0.0 };
                 let g = u.perp() * lever(length);
                 pull(to.0, -g);

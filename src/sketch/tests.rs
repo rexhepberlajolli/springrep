@@ -575,6 +575,21 @@ fn a_rule_keeps_the_side_sense_and_direction_it_has() {
 }
 
 #[test]
+fn a_line_that_has_to_turn_far_does_not_fly_off() {
+    let points = [(0.0, 0.0), (100.0, 0.0), (99.0, 5.0)];
+    for degrees in [120.0, 150.0, 180.0] {
+        let s = sketch(&points, 2, &[line(0, 1), line(0, 2)]);
+        let angle = Rule::Angle {
+            a: C(0),
+            b: C(1),
+            degrees,
+        };
+        let out = solved(&s.with(&[angle])).sketch;
+        assert!(out.radius(1) < 500.0, "{degrees}: {}", out.radius(1));
+    }
+}
+
+#[test]
 fn a_steep_line_is_turned_level_and_not_crushed() {
     for (x, y) in [(3.0, 100.0), (0.0, 100.0), (-3.0, -100.0)] {
         let s = sketch(&[(0.0, 0.0), (x, y)], 1, &[line(0, 1)]);
