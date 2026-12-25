@@ -27,6 +27,9 @@ struct RunState {
     /// Stage in the top 8 bits, the total in the next 28 and the count done in the lowest 28, so
     /// that one load reads all three as they were at one instant.
     progress: AtomicU64,
+    /// How much work the run may take, 0 for any, and how much it took.
+    limit: u64,
+    spent: AtomicU64,
     /// Tests only: the poll at which this run cancels itself, counted from 1; 0 for none.
     #[cfg(test)]
     cancel_at: AtomicU64,
@@ -54,6 +57,30 @@ impl Ctx {
         }
     }
 
+    /// A context whose run is canceled once it took more than `limit` work. Work is counted by what
+    /// is done, about a microsecond or a few for each one, and not by the time it takes, so an
+    /// operation that is counted as it goes stops at the same input on every machine, on any number
+    /// of threads.
+    #[must_use]
+    pub fn with_limit(limit: u64) -> Ctx {
+        let run = RunState {
+            limit,
+            ..RunState::default()
+        };
+        Ctx {
+            run: Some(Arc::new(run)),
+            reports: true,
+        }
+    }
+
+    /// How much work this run took, where it has a limit.
+    #[must_use]
+    pub fn spent(&self) -> u64 {
+        self.run
+            .as_ref()
+            .map_or(0, |run| run.spent.load(Ordering::Relaxed))
+    }
+
     /// Asks every operation in this run to stop. Each returns [`Error::Canceled`] at its next
     /// poll. The run stays canceled; [`reset`](Ctx::reset) starts a new one.
     pub fn cancel(&self) {
@@ -67,8 +94,8 @@ impl Ctx {
     /// operation started with one of them stops however late it polls.
     pub fn reset(&mut self) {
         self.cancel();
-        if self.run.is_some() {
-            self.run = Some(Arc::default());
+        if let Some(run) = &self.run {
+            self.run = Ctx::with_limit(run.limit).run;
         }
     }
 
@@ -101,8 +128,26 @@ impl Ctx {
     }
 
     /// `Err(Error::Canceled)` once this run is canceled. Called at the top of each iteration of
-    /// a loop whose iteration costs microseconds or more, never in a tight loop.
+    /// a loop whose iteration costs microseconds or more, never in a tight loop. It counts as one
+    /// work, so not where another number of threads would poll another number of times: there
+    /// [`Ctx::look`] is for.
     pub(crate) fn poll(&self) -> Result<()> {
+        self.spend(1)
+    }
+
+    /// [`Ctx::poll`] for what is `work` times as much.
+    pub(crate) fn spend(&self, work: u64) -> Result<()> {
+        if let Some(run) = &self.run
+            && run.limit > 0
+            && run.spent.fetch_add(work, Ordering::Relaxed) + work > run.limit
+        {
+            self.cancel();
+        }
+        self.look()
+    }
+
+    /// [`Ctx::poll`] of what is not counted.
+    pub(crate) fn look(&self) -> Result<()> {
         #[cfg(test)]
         if let Some(run) = &self.run {
             let at = run.cancel_at.load(Ordering::Relaxed);
@@ -373,6 +418,21 @@ mod tests {
         assert_eq!(ctx.progress().stage, Stage::Idle);
         assert_eq!(old_run.poll(), Err(Error::Canceled));
         assert_eq!(ctx.poll(), Ok(()));
+    }
+
+    #[test]
+    fn a_run_is_canceled_past_its_limit_whichever_clone_works() {
+        let mut ctx = Ctx::with_limit(5);
+        let other = ctx.clone_without_progress();
+        assert_eq!(ctx.spend(3), Ok(()));
+        assert_eq!(other.spend(2), Ok(()));
+        assert_eq!(ctx.look(), Ok(()));
+        assert_eq!(other.poll(), Err(Error::Canceled));
+        assert_eq!(ctx.look(), Err(Error::Canceled));
+        // The next run may take as much again.
+        ctx.reset();
+        assert_eq!(ctx.spend(5), Ok(()));
+        assert_eq!(ctx.poll(), Err(Error::Canceled));
     }
 
     #[test]

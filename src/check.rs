@@ -2887,7 +2887,7 @@ fn crossings_on(
                             let mut cluster_max = boxes[i].max.x;
                             let mut stopped_at = order.len();
                             'collect: for (bk, &bi) in order[k..].iter().enumerate() {
-                                ctx.poll()?;
+                                ctx.look()?;
                                 if bk > 0 && boxes[bi].min.x > cluster_max {
                                     stopped_at = k + bk;
                                     break;
@@ -2948,7 +2948,7 @@ fn crossings_on(
                                         if idx >= tasks.len() {
                                             break Ok(mine);
                                         }
-                                        ctx.poll()?;
+                                        ctx.look()?;
                                         let (te, teb, ty, tybox) = tasks[idx];
                                         local.edge_boxes.entry(te).or_insert(teb);
                                         let m = edge_meets_face(
@@ -2972,10 +2972,14 @@ fn crossings_on(
                                 scan_from = stopped_at;
                             }
                         }
+                        // Also of one that a thread found above, so that any number of threads
+                        // counts as much.
+                        let on = spline_work(&b.face(y).surface).unwrap_or(1);
+                        let along = b.edge(e).curve.as_ref().map_or(1, curve_points);
+                        ctx.spend((on * along) as u64)?;
                         hit = match cache.meetings.get(&(e, y)) {
                             Some(&m) => m,
                             None => {
-                                ctx.poll()?;
                                 let m = edge_meets_face(b, e, y, ybox, &verts[&y], cache);
                                 cache.meetings.insert((e, y), m);
                                 m
@@ -6720,8 +6724,10 @@ mod tests {
                     let cold = rebuilt(raw, |_| false, false);
                     let mut cache = PairCache::default();
                     let mut open = IdSet::default();
+                    // The work it counts is the same too, so a limit on it is.
+                    let ctx = Ctx::with_limit(u64::MAX);
                     let found = crossings_on(
-                        &Ctx::NONE,
+                        &ctx,
                         threads,
                         &cold,
                         false,
@@ -6736,7 +6742,12 @@ mod tests {
                     }
                     let mut open_ids: Vec<usize> = open.iter().map(|s| s.index()).collect();
                     open_ids.sort_unstable();
-                    let state = (crossing_sigs(&found), open_ids, memo_sets(&cold));
+                    let state = (
+                        crossing_sigs(&found),
+                        open_ids,
+                        memo_sets(&cold),
+                        ctx.spent(),
+                    );
                     match &baseline {
                         None => baseline = Some(state),
                         Some(want) => assert_eq!(

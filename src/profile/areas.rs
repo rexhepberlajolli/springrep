@@ -136,7 +136,7 @@ struct Work<'a> {
 
 impl Work<'_> {
     fn spend(&self, amount: usize) -> Result<()> {
-        self.ctx.poll()?;
+        self.ctx.spend(amount as u64)?;
         match self.left.get().checked_sub(amount as u64) {
             Some(left) => {
                 self.left.set(left);

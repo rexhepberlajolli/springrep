@@ -3,7 +3,7 @@
 
 use std::f64::consts::TAU;
 
-use super::{IdMap, PairCache, boxes_meet, in_box, own_seams};
+use super::{IdMap, PairCache, boxes_meet, curve_points, in_box, own_seams};
 use crate::{
     Result,
     boolean::csi::{curve_curve, curve_distance, within},
@@ -30,7 +30,7 @@ pub(super) fn boundary_meetings(
     let mut out = Vec::new();
     for face in b.face_ids() {
         ctx.poll()?;
-        if let Some((edges, at)) = face_meeting(b, face, cache, &mut crossed_by_itself) {
+        if let Some((edges, at)) = face_meeting(ctx, b, face, cache, &mut crossed_by_itself)? {
             out.push(BoundaryMeeting { face, edges, at });
             if first {
                 break;
@@ -42,11 +42,12 @@ pub(super) fn boundary_meetings(
 
 /// The seams are left out: [`super::seam_crossing`] searches them in the structure check.
 fn face_meeting(
+    ctx: &Ctx,
     b: &Brep,
     f: FaceId,
     cache: &mut PairCache,
     crossed_by_itself: &mut IdMap<EdgeId, Option<Point3>>,
-) -> Option<((EdgeId, EdgeId), Point3)> {
+) -> Result<Option<((EdgeId, EdgeId), Point3)>> {
     let seams: Vec<EdgeId> = own_seams(b, f).into_iter().map(|(e, _)| e).collect();
     let mut edges: Vec<EdgeId> = b
         .face(f)
@@ -66,16 +67,19 @@ fn face_meeting(
             .entry(e)
             .or_insert_with(|| edge_crosses_itself(b, e))
         {
-            return Some(((e, e), at));
+            return Ok(Some(((e, e), at)));
         }
     }
     let boxes: Vec<Aabb> = boxed.iter().map(|&(_, held)| held).collect();
-    pairs_of_meeting_boxes(&boxes)
-        .into_iter()
-        .find_map(|(i, j)| {
-            let (first, second) = (boxed[i], boxed[j]);
-            edges_meet(b, first, second).map(|at| ((first.0, second.0), at))
-        })
+    let points = |e: EdgeId| b.edge(e).curve.as_ref().map_or(1, curve_points);
+    for (i, j) in pairs_of_meeting_boxes(&boxes) {
+        let (first, second) = (boxed[i], boxed[j]);
+        ctx.spend((points(first.0) * points(second.0)) as u64)?;
+        if let Some(at) = edges_meet(b, first, second) {
+            return Ok(Some(((first.0, second.0), at)));
+        }
+    }
+    Ok(None)
 }
 
 fn pairs_of_meeting_boxes(boxes: &[Aabb]) -> Vec<(usize, usize)> {

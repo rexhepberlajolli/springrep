@@ -91,8 +91,8 @@ pub(super) fn check_in(
         boxes.push(segment_box(&s.2.segment));
     }
     for (i, j) in pairs_of_meeting_boxes_in(ctx, &boxes)? {
-        ctx.poll()?;
         let ((la, ia, a), (lb, ib, b)) = (segments[i], segments[j]);
+        ctx.spend((points(&a.segment) * points(&b.segment)) as u64)?;
         let corners = profile.loops[la].segments.len() + usize::from(!closed);
         let (a_then_b, b_then_a) = (
             la == lb && ib == (ia + 1) % corners,
@@ -135,6 +135,16 @@ pub(super) fn check_in(
         touches.push(p);
     }
     Ok(touches)
+}
+
+/// The control points of a spline, by which the search for where it meets another takes longer.
+fn points(segment: &Segment) -> usize {
+    match segment {
+        Segment::Spline { curve, .. } => curve.control_points().len(),
+        Segment::Nurbs { curve, .. } => curve.control_points().len(),
+        Segment::Bezier { ctrl, .. } => ctrl.len(),
+        _ => 1,
+    }
 }
 
 pub(super) fn segment_box(segment: &Segment) -> Aabb {

@@ -2,7 +2,7 @@
 //! returns.
 //!
 //! Sweeping a solid or along a helix reports [`Stage::Sweeping`](super::Stage::Sweeping) and
-//! polls as it goes. The other functions poll before they start.
+//! polls as it goes. Extruding polls as it goes. The other functions poll before they start.
 
 pub use crate::sweep::twins::*;
 
@@ -37,7 +37,9 @@ pub fn extrude(
     feature: &str,
 ) -> Result<Brep> {
     ctx.poll()?;
-    ctx.finish(crate::sweep::extrude(profile, frame, distance, feature))
+    ctx.finish(crate::sweep::extrude_in(
+        ctx, profile, frame, distance, feature,
+    ))
 }
 
 /// [`crate::sweep::revolve`], under `ctx`.

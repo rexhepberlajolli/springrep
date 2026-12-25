@@ -27,6 +27,7 @@ use std::f64::consts::TAU;
 
 use crate::{
     Error, Result, boolean, check,
+    ctx::Ctx,
     error::invalid,
     geom::{
         Circle, Cone, Curve, Cylinder, Extrusion, Line, Pipe, Plane, Revolution, Sphere, Surface,
@@ -731,7 +732,11 @@ fn hull_distance(pts: &[Vec2]) -> Option<f64> {
 }
 
 fn finish(b: Brep) -> Result<Brep> {
-    let issues = check::check(&b);
+    finish_in(&Ctx::NONE, b)
+}
+
+fn finish_in(ctx: &Ctx, b: Brep) -> Result<Brep> {
+    let issues = check::check_in(ctx, &b)?;
     if issues.is_empty() {
         Ok(b)
     } else {
@@ -779,7 +784,19 @@ fn place(profile: &Profile, frame: &Frame) -> Vec<PlacedLoop> {
 /// Sweeps `profile`, drawn on `frame`'s xy plane, `distance` along the frame's normal (against it
 /// when negative). `start` is the cap on the sketch plane.
 pub fn extrude(profile: &Profile, frame: &Frame, distance: f64, feature: &str) -> Result<Brep> {
-    finish(extrude_unchecked(profile, frame, distance, feature)?)
+    extrude_in(&Ctx::NONE, profile, frame, distance, feature)
+}
+
+/// [`extrude`], polling `ctx` as it goes.
+pub(crate) fn extrude_in(
+    ctx: &Ctx,
+    profile: &Profile,
+    frame: &Frame,
+    distance: f64,
+    feature: &str,
+) -> Result<Brep> {
+    let b = extrude_unchecked_in(ctx, profile, frame, distance, feature)?;
+    finish_in(ctx, b)
 }
 
 fn extrusion_base(frame: &Frame, distance: f64) -> Result<Frame> {
@@ -804,8 +821,19 @@ pub(crate) fn extrude_unchecked(
     distance: f64,
     feature: &str,
 ) -> Result<Brep> {
+    extrude_unchecked_in(&Ctx::NONE, profile, frame, distance, feature)
+}
+
+/// [`extrude_unchecked`], polling `ctx` as it goes.
+fn extrude_unchecked_in(
+    ctx: &Ctx,
+    profile: &Profile,
+    frame: &Frame,
+    distance: f64,
+    feature: &str,
+) -> Result<Brep> {
     let base = extrusion_base(frame, distance)?;
-    let touching = profile.touching()?;
+    let touching = profile.touching_in(ctx)?;
     let mut extrusion = ExtrusionBuilder::new(frame.z, distance.abs(), touching.touch.len());
     let lift = extrusion.lift;
     let top = base.translated(lift.t);

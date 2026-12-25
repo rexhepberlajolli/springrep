@@ -835,16 +835,22 @@ impl Profile {
         Ok(out)
     }
 
-    /// [`Profile::normalized`], cut where its loops touch, with how they touch there.
-    pub(crate) fn touching(&self) -> Result<Touching> {
-        let (out, touches) = self.normalized_touches()?;
+    /// [`Profile::normalized`], cut where its loops touch, with how they touch there, polling `ctx`
+    /// as it goes.
+    pub(crate) fn touching_in(&self, ctx: &Ctx) -> Result<Touching> {
+        let (out, touches) = self.normalized_touches_in(ctx)?;
         out.cut_at(&touches)
     }
 
     /// [`Profile::normalized`], and the points where its loops touch.
     pub(crate) fn normalized_touches(&self) -> Result<(Profile, Vec<Vec2>)> {
-        let out = self.oriented()?;
-        let touches = crossing::refuse_crossings(self, &out)?;
+        self.normalized_touches_in(&Ctx::NONE)
+    }
+
+    /// [`Profile::normalized_touches`], polling `ctx` as it goes.
+    fn normalized_touches_in(&self, ctx: &Ctx) -> Result<(Profile, Vec<Vec2>)> {
+        let out = self.oriented_in(ctx)?;
+        let touches = crossing::refuse_crossings_in(ctx, self, &out)?;
         Ok((out, touches))
     }
 

@@ -11,7 +11,7 @@ use crate::{
     geom::BSpline,
     math::{Frame, Transform, Vec2, Vec3},
     primitive,
-    profile::{NamedSegment, Profile, Segment},
+    profile::{NamedSegment, PointsInterp, Profile, Segment},
     sheet::Corners,
     sketch::{Curve, Item, Pull, Rule, Sketch},
     sweep::Motion,
@@ -574,6 +574,28 @@ fn areas_canceled_at_any_poll_are_canceled_or_the_plain_areas() {
     };
     let curves = [spline(6.0), spline(7.0), circle].map(|s| NamedSegment::new(s, "c"));
     canceled_anywhere("areas", |ctx| super::profile::areas(ctx, &curves));
+}
+
+#[test]
+fn an_extrusion_stops_at_any_poll_and_at_its_limit_of_work() {
+    let points: Vec<_> = (0..12)
+        .map(|k| {
+            let a = f64::from(k) * std::f64::consts::TAU / 12.0;
+            Vec2::new((8.0 + f64::from(k % 2)) * a.cos(), 9.0 * a.sin())
+        })
+        .collect();
+    let round = PointsInterp::PeriodicSpline;
+    let hole = Profile::circle(Vec2::ZERO, 4.0).loops.remove(0);
+    let profile = Profile::points(&points, round, "c").unwrap();
+    let profile = profile.with_holes([hole]);
+    let run = |ctx: &Ctx| super::sweep::extrude(ctx, &profile, &Frame::WORLD, 5.0, "e");
+    canceled_anywhere("extrude", run);
+    let free = Ctx::with_limit(u64::MAX);
+    assert!(run(&free).is_ok());
+    let enough = Ctx::with_limit(free.spent());
+    assert!(run(&enough).is_ok());
+    let short = Ctx::with_limit(free.spent() - 1);
+    assert_eq!(run(&short).err(), Some(Error::Canceled));
 }
 
 #[test]
