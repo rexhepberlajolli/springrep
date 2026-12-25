@@ -435,6 +435,22 @@ fn numeric_hits(c: &Curve, range: (f64, f64), s: &Surface, boxes: &mut CurveBoxe
     cuts.push(range.1);
     let n = if cuts.len() > 2 { 12 } else { 96 };
     let mut track = Tracker::new(s);
+    // A spline can meet the wall over another only where, seen along the wall, they come near each
+    // other. Of two with thousands of pieces, few stretches do.
+    if let (Some(b), Surface::Extrusion(e)) = (c.spline(), s)
+        && let (Some(wall), Some(dir)) = (e.curve.spline(), e.dir.unit())
+    {
+        let runs = b.stretches_near(range, wall, dir, 2.0 * tol::LINEAR);
+        if runs.len() != 1 || runs[0].len() < cuts.len() {
+            let ts = runs
+                .iter()
+                .flat_map(|run| sampled_roots(&mut |t| track.at(c.eval(t)), run, n).0);
+            return Hits {
+                ts: ts.collect(),
+                on_surface: false,
+            };
+        }
+    }
     let Surface::Nurbs(ns) = s else {
         let (ts, on) = sampled_roots(&mut |t| track.at(c.eval(t)), &cuts, n);
         return Hits { ts, on_surface: on };
@@ -3162,6 +3178,19 @@ mod tests {
             }),
             dir: Vec3::Z,
         }));
+        // A wall over a spline that the wave crosses near its middle and is far from elsewhere.
+        let fence = Surface::Extrusion(Box::new(Extrusion {
+            curve: Curve::BSpline(
+                crate::geom::BSpline::interpolate(&[
+                    Vec3::new(1.0, -9.0, 0.0),
+                    Vec3::new(-1.0, -3.0, 0.0),
+                    Vec3::new(1.0, 3.0, 0.0),
+                    Vec3::new(-1.0, 9.0, 0.0),
+                ])
+                .unwrap(),
+            ),
+            dir: Vec3::Z,
+        }));
         let ruled = Surface::Ruled(Box::new(Ruled {
             a: Curve::Line(Line {
                 origin: Vec3::new(0.0, -5.0, -5.0),
@@ -3192,6 +3221,7 @@ mod tests {
             ("wave/torus", &wave, wave.domain(), &torus, Expect::NonEmpty),
             ("wave/extr", &wave, wave.domain(), &extr, Expect::NonEmpty),
             ("wave/ruled", &wave, wave.domain(), &ruled, Expect::NonEmpty),
+            ("wave/fence", &wave, wave.domain(), &fence, Expect::Count(1)),
         ];
 
         for (label, c, range, s, expect) in cases {

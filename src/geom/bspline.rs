@@ -418,6 +418,36 @@ impl BSpline {
         out
     }
 
+    /// The stretches of [t0, t1] outside which the curve, seen along the unit vector `along`, lies
+    /// further than `reach` from every point of `other`: each cut where the polynomial pieces meet,
+    /// ends included. It compares the balls that hold the pieces.
+    pub(crate) fn stretches_near(
+        &self,
+        (t0, t1): (f64, f64),
+        other: &BSpline,
+        along: Vec3,
+        reach: f64,
+    ) -> Vec<Vec<f64>> {
+        let flat = |v: Vec3| v - along * v.dot(along);
+        let ball = |s: &Span| (flat(s.centre), s.radius);
+        let others: Vec<_> = other.spans().iter().map(ball).collect();
+        let mut out: Vec<Vec<f64>> = Vec::new();
+        for (lo, hi, span) in self.pieces(t0, t1) {
+            let near = span.map(ball).is_none_or(|(p, r)| {
+                let mut others = others.iter();
+                others.any(|&(q, s)| (p - q).norm2() <= (r + s + reach).powi(2))
+            });
+            if !near || lo == hi {
+                continue;
+            }
+            match out.last_mut() {
+                Some(run) if run.last() == Some(&lo) => run.push(hi),
+                _ => out.push(vec![lo, hi]),
+            }
+        }
+        out
+    }
+
     /// Parameters strictly inside (t0, t1) where the coordinate along `dir` is stationary: on each
     /// piece that coordinate's derivative is a polynomial of degree below three, solved exactly.
     pub fn extremes(&self, dir: Vec3, t0: f64, t1: f64) -> Vec<f64> {

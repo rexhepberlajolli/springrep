@@ -57,7 +57,7 @@ use crate::{
     Error, Result,
     check::coedge_params,
     ctx::{Ctx, Stage},
-    geom::{Curve, Surface},
+    geom::{BSpline, Curve, Surface},
     math::{Aabb, Frame, Point3, Vec2, Vec3},
     measure,
     mesh::bvh::Bvh,
@@ -767,6 +767,25 @@ struct Base {
     kind: BaseKind,
     /// The input edge's local tolerance, or [`tol::LINEAR`] for an intersection curve.
     tol: f64,
+}
+
+/// Whether two edges are one spline over one range, but for rounding: their control points are the
+/// same, so no two points of theirs at one parameter lie further apart than those.
+fn one_spline(a: &Base, b: &Base) -> bool {
+    let (Some(ca), Some(cb)) = (&a.curve, &b.curve) else {
+        return false;
+    };
+    let (Some(x), Some(y)) = (ca.spline(), cb.spline()) else {
+        return false;
+    };
+    let ctrl = |s: &BSpline| s.control_points().len();
+    a.range == b.range
+        && x.degree() == y.degree()
+        && x.is_periodic() == y.is_periodic()
+        && x.knots() == y.knots()
+        && ctrl(x) == ctrl(y)
+        && (x.control_points().iter().zip(y.control_points()))
+            .all(|(p, q)| p.dist(*q) <= 0.1 * tol::LINEAR)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1686,6 +1705,27 @@ impl<'a> Work<'a> {
         })
     }
 
+    /// An edge both solids have, where it is one spline, lies on every face it bounds in either: a
+    /// search would find that again, slowly.
+    fn share_edges(&mut self) {
+        let owners = self.edge_faces();
+        let mut shared = Vec::new();
+        for &ba in &self.edge_base[0] {
+            for &bb in &self.edge_base[1] {
+                if one_spline(&self.bases[ba], &self.bases[bb]) {
+                    for (own, other) in [(ba, bb), (bb, ba)] {
+                        // A seam bounds nothing, as in [`Work::pierce`].
+                        if owners.get(&own).is_some_and(|faces| faces.len() > 1) {
+                            let faces = owners.get(&other).into_iter().flatten();
+                            shared.extend(faces.map(|&fi| (own, fi)));
+                        }
+                    }
+                }
+            }
+        }
+        self.on_face.extend(shared);
+    }
+
     fn pierce(&mut self) -> Result<()> {
         let mut found: Vec<Hit> = Vec::new();
         let mut on = Vec::new();
@@ -2031,6 +2071,7 @@ impl<'a> Work<'a> {
     /// intersection curves are known.
     fn meet(&mut self) -> Result<()> {
         self.ctx.enter(Stage::Intersecting, None);
+        self.share_edges();
         self.pierce()?;
         self.ctx.poll()?;
         self.sheet_hits()?;
@@ -2352,7 +2393,8 @@ impl<'a> Work<'a> {
     }
 
     /// The pairs of edge bases, one of `left` and one of `right`, both with curves, whose boxes
-    /// meet within their tolerances and that may be near: those [`Work::edge_crossings`] crosses.
+    /// meet within their tolerances, that may be near and that are not one spline: those
+    /// [`Work::edge_crossings`] crosses.
     fn edge_pairs(&self, left: &[usize], right: &[usize]) -> Vec<(usize, usize)> {
         let mut out = Vec::new();
         for &ba in left {
@@ -2365,6 +2407,7 @@ impl<'a> Work<'a> {
                 if b.curve.is_some()
                     && overlap(&padded(&a.bbox, tol::between(a.tol, b.tol)), &b.bbox)
                     && self.edges_near(ba, bb)
+                    && !one_spline(a, b)
                 {
                     out.push((ba, bb));
                 }
@@ -2487,6 +2530,7 @@ impl<'a> Work<'a> {
                     || seam(bb)
                     || !overlap(&padded(&a.bbox, tol::LINEAR), &b.bbox)
                     || !self.edges_near(ba, bb)
+                    || one_spline(a, b)
                 {
                     continue;
                 }
@@ -2802,15 +2846,23 @@ impl<'a> Work<'a> {
     /// Where an edge lying on the spline surface of a face of the other solid passes through the
     /// face on another sheet of that surface, where it crosses itself: meetings the edge's lying
     /// on the surface hides from [`Work::pierce`], which a point of the edge projects to the sheet
-    /// it lies on.
+    /// it lies on. Not where it is an edge of that face, which the face passes through nowhere.
     fn sheet_hits(&mut self) -> Result<()> {
         let mut found = Vec::new();
+        let edge_faces = self.edge_faces();
         for &(bi, fi) in &self.on_face {
+            self.ctx.poll()?;
             let dom = &self.faces[fi].dom;
             let base = &self.bases[bi];
             let (Surface::Nurbs(n), Some(curve)) = (&dom.surface, &base.curve) else {
                 continue;
             };
+            if edge_faces
+                .iter()
+                .any(|(&own, faces)| faces.contains(&fi) && one_spline(base, &self.bases[own]))
+            {
+                continue;
+            }
             let reach = padded(&base.bbox, base.tol);
             let (lo, hi) = (dom.lo, dom.hi);
             // A patch the curve passes through: the curve within its box's half diagonal of
