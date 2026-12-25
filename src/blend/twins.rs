@@ -7,7 +7,7 @@ use crate::{
     Result,
     ctx::{Ctx, Stage},
     math::{Point3, Vec2},
-    topo::{Brep, EdgeId, FaceId},
+    topo::{Brep, EdgeId, FaceId, VertexId},
 };
 
 /// [`crate::blend::chains`], under `ctx`.
@@ -111,6 +111,22 @@ pub fn chamfer_edges(
         &ChamferOptions::default(),
         feature,
     )
+}
+
+/// [`crate::blend::chamfer_vertices`], under `ctx`.
+pub fn chamfer_vertices(
+    ctx: &Ctx,
+    body: &Brep,
+    vertices: &[VertexId],
+    distance: f64,
+    feature: &str,
+) -> Result<Brep> {
+    ctx.poll()?;
+    ctx.enter(Stage::Blending, None);
+    let inner = ctx.clone_without_progress();
+    ctx.finish(super::cut_corner::chamfer_vertices_in(
+        &inner, body, vertices, distance, feature,
+    ))
 }
 
 /// [`crate::blend::chamfer_two_edges`], under `ctx`.

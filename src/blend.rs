@@ -73,6 +73,8 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 mod behind;
 mod corner;
+mod cut_corner;
+pub use cut_corner::chamfer_vertices;
 mod flat_corner;
 mod mixed;
 mod ridge;
