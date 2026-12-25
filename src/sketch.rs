@@ -5,7 +5,8 @@
 //! equations between them. Points that are to be one point are one pair of numbers, so an outline
 //! closes to the bit. The rest is solved by damped least squares from where the numbers are, each
 //! set of rules with nothing in common on its own, so that a rule keeps the side, the sense and the
-//! direction it has and nothing jumps to its mirror image. A step in which a line turns back on
+//! direction it has and nothing jumps to its mirror image. What has to turn goes round in small steps
+//! that keep its size, so a polygon is still regular when one of its sides is level. A step in which a line turns back on
 //! itself, a radius goes to nothing, an arc opens past its ends or a spline gets a cusp where it is
 //! tangent is not taken, and a sketch that could only be solved that way is not solved.
 //!

@@ -597,6 +597,133 @@ fn a_line_that_has_to_turn_far_does_not_fly_off() {
     }
 }
 
+/// Equal sides round a circle at 0 with radius 500, that touch it or have their ends on it: first its
+/// centre, then the corners, and for sides that touch it the middle of the first. After the sides comes
+/// a line that is still.
+fn polygon(count: usize, touches: bool, turn: f64) -> Sketch {
+    let half = std::f64::consts::PI / count as f64;
+    let far = if touches { 500.0 / half.cos() } else { 500.0 };
+    let corner = |k: usize| {
+        let turn = turn + 2.0 * half * k as f64;
+        (far * turn.cos(), far * turn.sin())
+    };
+    let mut points = vec![(0.0, 0.0)];
+    points.extend((0..count).map(corner));
+    let (one, two) = (points[1], points[2]);
+    points.push((0.5 * (one.0 + two.0), 0.5 * (one.1 + two.1)));
+    points.extend([(800.0, -100.0), (1100.0, -10.0)]);
+    let mut curves = vec![circle(0, 500.0)];
+    curves.extend((0..count).map(|k| line(1 + k, 1 + (k + 1) % count)));
+    curves.push(line(count + 2, count + 3));
+    let mut s = sketch(&points, 0, &curves);
+    s.still = vec![count + 2, count + 3];
+    s.rules.push(Rule::Midpoint {
+        point: P(count + 1),
+        of: C(1),
+    });
+    match touches {
+        true => {
+            s.rules.push(Rule::Coincident(P(count + 1), C(0)));
+            let sides = (1..=count).map(|k| Rule::Tangent(C(k), C(0)));
+            s.rules.extend(sides);
+        }
+        false => {
+            let corners = (1..=count).map(|k| Rule::Coincident(P(k), C(0)));
+            s.rules.extend(corners);
+        }
+    }
+    let equal = (1..count).map(|k| Rule::Equal(C(k), C(k + 1)));
+    s.rules.extend(equal);
+    s
+}
+
+/// How far a corner of what was made by [`polygon`] is from where the first one says, going round
+/// the same way.
+fn uneven(s: &Sketch, count: usize) -> f64 {
+    let way = |k: usize| s.points[k] - s.points[0];
+    let off = (0..count).map(|k| {
+        let turn = std::f64::consts::TAU * k as f64 / count as f64;
+        let wanted = way(1) * turn.cos() + way(1).perp() * turn.sin();
+        way(1 + k).dist(wanted)
+    });
+    off.fold(0.0, f64::max)
+}
+
+#[test]
+fn a_polygon_is_turned_whole_by_a_rule_and_stays_as_large() {
+    for (count, touches) in [3, 4, 7, 12, 47, 48]
+        .into_iter()
+        .flat_map(|n| [(n, false), (n, true)])
+    {
+        let still = C(count + 1);
+        for (k, turn) in [0.1, 0.9, 2.2, 3.6, 5.0].into_iter().enumerate() {
+            let s = polygon(count, touches, turn);
+            let side = C(1 + k % count);
+            for rule in [
+                Rule::Horizontal(side, None),
+                Rule::Vertical(side, None),
+                Rule::Parallel(side, still),
+                Rule::Perpendicular(still, side),
+                Rule::Angle {
+                    a: side,
+                    b: still,
+                    degrees: 25.0,
+                },
+            ] {
+                let out = solved(&s.with(&[rule])).sketch;
+                let name = format!("{count} {touches} {turn} {rule:?}");
+                assert!(uneven(&out, count) < 1e-6, "{name}: {out:?}");
+                assert!(
+                    (out.radius(0) - 500.0).abs() < 1e-2,
+                    "{name}: {}",
+                    out.radius(0)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_polygon_is_put_on_a_line_with_a_side_that_looks_away_from_it() {
+    for (count, touches) in [7, 12, 47, 48].map(|n| [(n, false), (n, true)]).concat() {
+        for k in 0..18 {
+            let s = polygon(count, touches, (20.0 * k as f64 + 3.7).to_radians());
+            let on = Rule::Collinear(C(1 + k % count), C(count + 1));
+            let out = solved(&s.with(&[on])).sketch;
+            assert!(uneven(&out, count) < 1e-6, "{count} {touches} {k}: {out:?}");
+        }
+    }
+}
+
+#[test]
+fn a_rectangle_is_turned_whole_by_a_rule_and_stays_as_large() {
+    for degrees in [3.0, 44.0, 91.0, 170.0, 260.0_f64] {
+        let u = v(degrees.to_radians().cos(), degrees.to_radians().sin());
+        let (w, h) = (u * 900.0, u.perp() * 20.0);
+        let corners = [Vec2::ZERO, w, w + h, h].map(|p| (p.x, p.y));
+        let sides: Vec<Curve> = (0..4).map(|k| line(k, (k + 1) % 4)).collect();
+        let s = sketch(&corners, 0, &sides).with(&[
+            Rule::Parallel(C(0), C(2)),
+            Rule::Parallel(C(1), C(3)),
+            Rule::Perpendicular(C(0), C(1)),
+        ]);
+        for side in 0..4 {
+            for rule in [
+                Rule::Horizontal(C(side), None),
+                Rule::Vertical(C(side), None),
+            ] {
+                let out = solved(&s.with(&[rule])).sketch;
+                for (k, long) in [(0, 900.0), (1, 20.0)] {
+                    assert!(
+                        (out.radius(k) - long).abs() < 1e-2,
+                        "{degrees} {rule:?} {out:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn a_rule_is_also_tried_from_where_the_sketch_began() {
     // With the rules before it, the lines are where the last one crushes them.

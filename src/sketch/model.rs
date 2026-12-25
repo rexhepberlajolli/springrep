@@ -27,6 +27,20 @@ const STAY: f64 = 1e-7;
 const KEEP: f64 = 1e-4;
 const KEEP_TIMES: f64 = 100.0;
 
+/// How far a line turns in one step at most, as a tangent, and the least of a turn that is gone
+/// round and not straight ahead.
+pub(super) const TURN: f64 = 0.25;
+const LEAST_TURN: f64 = 0.002;
+
+/// The least of the way that is gone in one step because of that, how strongly it stays where it is,
+/// and the most tries to find it.
+const LEAST_WAY: f64 = 0.1;
+const ROUND_STAY: f64 = 1e-9;
+const ROUND_TRIES: usize = 12;
+
+/// The most steps that turn a line.
+const MOST_ROUND: usize = 30;
+
 /// The length of a line, in mm, that is as far from nothing as a spline of even speed.
 const EVEN: f64 = 2.0;
 
@@ -287,10 +301,34 @@ impl<'a> Model<'a> {
         sizes.iter().copied().filter(fails).collect()
     }
 
+    /// Moves `x` to where the laws of `net` are true, and says whether it got there. What has to turn
+    /// for that goes round first, unless that leads nowhere.
+    pub(super) fn relax(&self, net: &Net, x: &mut Vec<f64>) -> Result<bool> {
+        let start = x.clone();
+        if let Some(there) = self.settle(net, x, true)? {
+            return Ok(there);
+        }
+        let (mut firm, mut kept) = (None::<Net>, Vec::new());
+        while let Some(lost) = self.go_round(firm.as_ref().unwrap_or(net), x, &kept)? {
+            if lost.is_empty() {
+                if self.settle(net, x, false)? == Some(true) {
+                    return Ok(true);
+                }
+                break;
+            }
+            x.copy_from_slice(&start);
+            kept.extend(lost);
+            firm = Some(self.firmer(net, Vec::new(), &kept, x)?);
+        }
+        *x = start;
+        Ok(self.settle(net, x, false)? == Some(true))
+    }
+
     /// Moves `x` by the shortest steps to where the laws of `net` are true (Levenberg and
     /// Marquardt's damped least squares), and says whether it got there. A size that would lose more
     /// than nine tenths on the way is kept in a second try, as far as the laws leave a choice.
-    pub(super) fn relax<'l>(&self, net: &Net<'l>, x: &mut Vec<f64>) -> Result<bool> {
+    /// With `straight` it gives nothing, and leaves `x`, when the first step would turn a line.
+    fn settle<'l>(&self, net: &Net<'l>, x: &mut Vec<f64>, straight: bool) -> Result<Option<bool>> {
         let enough = good(x);
         let (mut gaps, mut rows) = net.read(x);
         let (mut damping, mut slow) = (STAY, 0);
@@ -308,7 +346,7 @@ impl<'a> Model<'a> {
                 let new: Vec<_> = new.filter_map(at_the_end).collect();
                 if new.is_empty() {
                     let kept = net.limits.iter().all(|l| l.off(x) == 0.0);
-                    return Ok(kept && most <= ROUND * enough);
+                    return Ok(Some(kept && most <= ROUND * enough));
                 }
                 // From the start again, with what went past the end of a spline held there.
                 let ends = net.ends.iter().cloned().chain(new).collect();
@@ -322,6 +360,9 @@ impl<'a> Model<'a> {
             let mut step = net.against(&rows, &gaps);
             net.factor(&rows, damping).solve(&mut step);
             let y = net.moved(x, &step);
+            if straight && done == 0 && self.turn(&sizes, x, &y) > LEAST_TURN {
+                return Ok(None);
+            }
             let lost = self.crushed(&sizes, x, &y, tenth).into_iter();
             let lost: Vec<usize> = lost.filter(|k| !kept.contains(k)).collect();
             if !lost.is_empty() {
@@ -349,7 +390,94 @@ impl<'a> Model<'a> {
             }
             stuck = damping > 1e6 || slow > 5 || (most <= ROUND * enough && damping > 1e-3);
         }
-        Ok(false)
+        Ok(Some(false))
+    }
+
+    /// Moves `x` towards where the laws of `net` are true for as long as a step turns a line. Gives the
+    /// sizes that would lose more than nine tenths by that, but for those that are `kept` already, or
+    /// nothing when it leads nowhere.
+    fn go_round(&self, net: &Net, x: &mut Vec<f64>, kept: &[usize]) -> Result<Option<Vec<usize>>> {
+        let sizes = self.sizes_in(net);
+        let had: Vec<f64> = self.sizes.iter().map(|s| s.left(x, x)).collect();
+        for _ in 0..MOST_ROUND {
+            self.spend(net.cost() + 20 * x.len())?;
+            let (gaps, rows) = net.read(x);
+            let mut step = net.against(&rows, &gaps);
+            net.factor(&rows, STAY).solve(&mut step);
+            let turn = self.turn(&sizes, x, &net.moved(x, &step));
+            if turn <= LEAST_TURN {
+                return Ok(Some(Vec::new()));
+            }
+            let share = (TURN / turn).clamp(LEAST_WAY, 1.0);
+            let (mut next, mut lost) = (None, Vec::new());
+            for less in [1.0, 0.3, 0.1] {
+                let Some(y) = self.round(net, x, &gaps, &step, less * share)? else {
+                    continue;
+                };
+                lost = self.crushed(&sizes, x, &y, |k, _| 0.1 * had[k]);
+                lost.retain(|k| !kept.contains(k));
+                let is_whole =
+                    lost.is_empty() && self.crushed(&sizes, x, &y, |_, _| 0.0).is_empty();
+                if is_whole && squares(&net.read(&y).0) < squares(&gaps) {
+                    next = Some(y);
+                    break;
+                }
+            }
+            match next {
+                Some(y) => *x = y,
+                None => return Ok((!lost.is_empty()).then_some(lost)),
+            }
+        }
+        Ok(None)
+    }
+
+    /// How far a line among `sizes` turns at most from `x` straight to `y`, as a tangent.
+    pub(super) fn turn(&self, sizes: &[usize], x: &[f64], y: &[f64]) -> f64 {
+        let turns = sizes.iter().map(|&k| match self.sizes[k] {
+            Size::Line(span) | Size::Sweep(_, span) => {
+                let was = vector(x, span);
+                was.cross(vector(y, span)).abs() / was.dot(was)
+            }
+            _ => 0.0,
+        });
+        turns.fold(0.0, f64::max)
+    }
+
+    /// Where a step from `x` leads that goes this share of the way, or `None` where none was found:
+    /// by the slopes that there are half way along it, and not by those at `x`, from which `ahead`
+    /// is a first guess. That is the implicit midpoint rule, and it keeps every length and every
+    /// product of lengths that the laws keep (Hairer, Lubich and Wanner, *Geometric Numerical
+    /// Integration*, 2002, IV.2). So what turns does not grow by that, and what was true stays true,
+    /// also where it hardly shows in the slopes: the sides of a polygon with many are nearly in line.
+    fn round(
+        &self,
+        net: &Net,
+        x: &[f64],
+        gaps: &[f64],
+        ahead: &[f64],
+        share: f64,
+    ) -> Result<Option<Vec<f64>>> {
+        let part = |all: &[f64], by: f64| all.iter().map(|v| v * by).collect::<Vec<f64>>();
+        let (gaps, mut step) = (part(gaps, share), part(ahead, share));
+        // The method of multipliers, as for a pointer that is followed.
+        let mut push = gaps.clone();
+        let mut off = f64::INFINITY;
+        for _ in 0..ROUND_TRIES {
+            self.spend(net.cost())?;
+            let (_, rows) = net.read(&net.moved(x, &part(&step, 0.5)));
+            let mut new = net.against(&rows, &push);
+            net.factor(&rows, ROUND_STAY).solve(&mut new);
+            for (push, left) in push.iter_mut().zip(net.ahead(&rows, &gaps, &new)) {
+                *push += left;
+            }
+            let change: f64 = step.iter().zip(&new).map(|(a, b)| (a - b) * (a - b)).sum();
+            step = new;
+            off = change / squares(&step);
+            if off <= 1e-12 {
+                break;
+            }
+        }
+        Ok((off <= 1e-6).then(|| net.moved(x, &step)))
     }
 
     /// `net` with these ends, and with the sizes `kept`.
