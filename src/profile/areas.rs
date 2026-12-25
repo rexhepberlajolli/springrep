@@ -109,6 +109,23 @@ impl Areas {
         }
         self.graph.outlines(&chosen.iter().copied().collect())
     }
+
+    /// The areas numbered `chosen` in the groups that [`Areas::joined`] joins, each in order, the
+    /// one with the least number first.
+    pub fn groups(&self, chosen: &[usize]) -> Result<Vec<Vec<usize>>> {
+        if let Some(k) = chosen.iter().find(|&&k| k >= self.areas.len()) {
+            return invalid(format!("area {k} of {}", self.areas.len()));
+        }
+        let mut chosen = chosen.to_vec();
+        chosen.sort_unstable();
+        chosen.dedup();
+        let mut groups = self.graph.groups(&chosen);
+        let mut out: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for (k, &area) in chosen.iter().enumerate() {
+            out.entry(groups.of(k)).or_default().push(area);
+        }
+        Ok(out.into_values().collect())
+    }
 }
 
 /// The work a call has left.
@@ -1396,18 +1413,29 @@ impl Graph {
         Ok(())
     }
 
+    /// Which of the areas `order`, sorted, is on the left of `half`.
+    fn place(&self, order: &[usize], half: usize) -> Option<usize> {
+        self.left[half].and_then(|a| order.binary_search(&a).ok())
+    }
+
+    /// The areas `order`, sorted, by their places in it, in groups connected along edges.
+    fn groups(&self, order: &[usize]) -> Groups {
+        let mut out = Groups::new(order.len());
+        for &h in order.iter().flat_map(|&a| &self.round[a]) {
+            if let (Some(a), Some(b)) = (self.place(order, h), self.place(order, h ^ 1)) {
+                out.join(a, b);
+            }
+        }
+        out
+    }
+
     /// The outlines of the areas `chosen`, those connected along an edge as one.
     fn outlines(&self, chosen: &BTreeSet<usize>) -> Result<Vec<Area>> {
         let within = |h: usize| self.left[h].is_some_and(|a| chosen.contains(&a));
         let order: Vec<usize> = chosen.iter().copied().collect();
-        let place = |h: usize| self.left[h].and_then(|a| order.binary_search(&a).ok());
-        let mut joined = Groups::new(order.len());
+        let place = |h: usize| self.place(&order, h);
+        let mut joined = self.groups(&order);
         let halves = || order.iter().flat_map(|&a| &self.round[a]).copied();
-        for h in halves() {
-            if let (Some(a), Some(b)) = (place(h), place(h ^ 1)) {
-                joined.join(a, b);
-            }
-        }
         // The walks round what is chosen, over the edges that have it on both sides.
         let mut seen: BTreeSet<usize> = BTreeSet::new();
         let mut round: BTreeMap<usize, Vec<Vec<usize>>> = BTreeMap::new();

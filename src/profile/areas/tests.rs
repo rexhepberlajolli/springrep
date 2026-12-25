@@ -277,6 +277,13 @@ fn a_grid_of_lines_joins_along_edges_and_not_at_corners() {
         let chosen: Vec<usize> = cells.iter().map(|&(x, y)| at(x, y)).collect();
         let areas = out.joined(&chosen).unwrap();
         assert_solid(&areas);
+        // Its groups say beforehand which of them each is made of.
+        let groups = out.groups(&chosen).unwrap();
+        let each = groups.iter().map(|group| out.joined(group).unwrap());
+        assert_eq!(
+            each.collect::<Vec<_>>(),
+            areas.iter().map(|a| vec![a.clone()]).collect::<Vec<_>>()
+        );
         areas
             .iter()
             .map(|a| (loops(a), measured(&a.profile).round()))
