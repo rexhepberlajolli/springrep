@@ -10,6 +10,9 @@ use crate::{Result, error::invalid};
 /// A slope, or what is left of one, that counts as none.
 pub(super) const NONE: f64 = 1e-7;
 
+/// At how many places two curves are tried to touch.
+const MOST_PLACES: usize = 4;
+
 /// The numbers found, or what is in the way.
 type Joined<E> = std::result::Result<Vec<f64>, E>;
 
@@ -134,6 +137,17 @@ impl Model<'_> {
         for from in [x, &self.start] {
             if let Some(y) = self.attempt(from, &all)? {
                 return Ok(Ok(y));
+            }
+        }
+        if let Some(contact) = self.contacts.iter().find(|c| c.rule == rule) {
+            let mut from = x.to_vec();
+            for less in 1..MOST_PLACES {
+                if contact.find(&self.work, &mut from, less)?.is_none() {
+                    break;
+                }
+                if let Some(y) = self.attempt(&from, &all)? {
+                    return Ok(Ok(y));
+                }
             }
         }
         // From the rule and those it depends on, take in the one that is broken most until nothing

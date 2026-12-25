@@ -58,6 +58,28 @@ fn off(s: &Sketch, curve: usize, p: Vec2) -> f64 {
     least(|part| segment.at(part).dist(p)).1
 }
 
+/// Where a spline is on the whole of a line or circle and goes the same way, and how far it is from
+/// that at best.
+fn touch(s: &Sketch, spline: usize, other: usize) -> (Vec2, f64) {
+    let (spline, other) = (s.segment(spline).unwrap(), s.segment(other).unwrap());
+    let (part, far) = least(|part| {
+        let (p, way, _) = look_at(&spline, part);
+        let (off, along) = match other {
+            Segment::Line { a, b } => {
+                let u = (b - a) / a.dist(b);
+                (u.cross(p - a), u)
+            }
+            Segment::Circle { center, radius, .. } => (
+                p.dist(center) - radius,
+                (p - center).perp() / p.dist(center),
+            ),
+            ref other => panic!("{other:?}"),
+        };
+        off.abs() + 10.0 * way.cross(along).abs()
+    });
+    (spline.at(part), far)
+}
+
 /// The control points of `y = 2x − x²/10` from 0 to 20, highest at (10, 10).
 const HILL: [(f64, f64); 3] = [(0.0, 0.0), (10.0, 20.0), (20.0, 0.0)];
 
@@ -102,13 +124,20 @@ fn slopes_of_laws_about_splines_are_their_derivatives() {
                     arc(n + 2, 0, n + 3),
                     circle(n, 7.0),
                 ];
-                let s = sketch(&points, 0, &curves).with(&[
+                let mut s = sketch(&points, 0, &curves).with(&[
                     Rule::Coincident(P(n + 4), C(0)),
                     Rule::Coincident(P(n + 5), C(0)),
-                    Rule::Coincident(P(n), C(0)),
-                    Rule::Coincident(P(n + 1), C(1)),
+                    Rule::Tangent(C(0), C(2)),
+                    Rule::Tangent(C(0), C(4)),
+                    Rule::Tangent(C(1), C(2)),
                 ]);
-                let laws = laws::Laws::new(&s).unwrap();
+                if !closed {
+                    s = s.with(&[Rule::Tangent(C(0), C(1))]);
+                }
+                let mut laws = laws::Laws::new(&s).unwrap();
+                // The contacts, beside the curves and past an end.
+                let contacts = laws.of_contacts();
+                laws.start[contacts].copy_from_slice(&[14.0, 3.0, 8.0, -5.0, 5.0, 14.0]);
                 let all: Vec<_> = s.rules.iter().flat_map(|r| laws.of(r).unwrap()).collect();
                 let ends = all.iter().filter_map(|l| l.at_the_end(&laws.start));
                 let all: Vec<_> = ends.chain(all.iter().cloned()).collect();
@@ -259,6 +288,188 @@ fn a_point_is_put_on_a_spline_between_its_ends() {
 }
 
 #[test]
+fn a_spline_touches_another_curve_somewhere_between_its_ends() {
+    let touches = |more: &[(f64, f64)], curve: Curve, rules: &[Rule]| {
+        let rules = [&[Rule::Tangent(C(1), C(0))], rules].concat();
+        solved(&hill(more, &[curve]).with(&rules))
+    };
+    // A level line comes down on the top.
+    let level = Rule::Horizontal(C(1), None);
+    let out = touches(&[(-5.0, 14.0), (9.0, 14.5)], line(3, 4), &[level]);
+    for p in [3, 4] {
+        assert!((out.sketch.points[p].y - 10.0).abs() < 1e-9, "{out:?}");
+    }
+    assert_eq!((out.freedom, out.redundant), (2, vec![]));
+    // A circle as well, and one that is held grows to it.
+    let four = Rule::Radius {
+        a: C(1),
+        value: 4.0,
+    };
+    let out = touches(&[(10.0, 16.0)], circle(3, 4.0), &[four]);
+    assert!(out.sketch.points[3].dist(v(10.0, 14.0)) < 1e-9, "{out:?}");
+    let out = touches(&[(10.0, 17.0)], circle(3, 4.0), &[Rule::Fix(P(3))]);
+    assert!((out.sketch.radius(1) - 7.0).abs() < 1e-9, "{out:?}");
+    // And a spline, a valley over the hill, of which only the lowest point is free.
+    let valley = [(0.0, 41.0), (10.0, 17.0), (20.0, 41.0)];
+    let s = hill(&valley, &[control(&[3, 4, 5])]).with(&[
+        Rule::Tangent(C(0), C(1)),
+        Rule::Fix(P(3)),
+        Rule::Fix(P(5)),
+        Rule::Vertical(P(1), Some(P(4))),
+    ]);
+    let out = solved(&s).sketch;
+    assert!(out.points[4].dist(v(10.0, -21.0)) < 1e-9, "{out:?}");
+    // A second one says nothing more.
+    let out = touches(
+        &[(-5.0, 14.0), (9.0, 14.5)],
+        line(3, 4),
+        &[Rule::Tangent(C(0), C(1))],
+    );
+    assert_eq!((out.freedom, out.redundant), (3, vec![1]));
+    // Two that are straight become one line, on which it is all the same where they touch.
+    let points = [(0.0, 0.0), (50.0, 0.0), (10.0, 5.0), (80.0, 9.0)];
+    let s = sketch(&points, 0, &[fit(&[0, 1]), line(2, 3)]);
+    assert_eq!(solved(&s.with(&[Rule::Tangent(C(0), C(1))])).freedom, 6);
+    // The line at the slope the hill has where it starts touches that end, and no steeper line does.
+    let mut s = hill(&[(-10.0, 3.0), (-10.0, 3.0)], &[line(3, 4)]).with(&[
+        Rule::Tangent(C(0), C(1)),
+        along(C(1), None, U, 5.0),
+        along(C(1), None, V, 10.0),
+    ]);
+    s.points[4] = s.points[3] + v(5.0, 10.0);
+    let out = solved(&s).sketch;
+    assert!(
+        (2.0 * out.points[3].x - out.points[3].y).abs() < 1e-8,
+        "{out:?}"
+    );
+    s.points[4].y += 1.0;
+    s.rules[2] = along(C(1), None, V, 11.0);
+    assert_eq!(conflicts(&s), [[0, 1, 2]]);
+}
+
+#[test]
+fn a_spline_is_tangent_at_a_point_on_both() {
+    let points = [
+        (0.0, 0.0),
+        (30.0, 25.0),
+        (70.0, 20.0),
+        (100.0, 5.0),
+        (-40.0, 10.0),
+        (140.0, 40.0),
+    ];
+    for spline in [fit(&[0, 1, 2, 3]), control(&[0, 1, 2, 3])] {
+        // A line at one end and an arc at the other.
+        let arc_end = arc(6, 3, 7);
+        let mut s = sketch(&points, 0, &[spline, line(4, 0), arc_end]);
+        s.points.extend([v(100.0, 45.0), v(140.0, 45.0)]);
+        let s = s.with(&[Rule::Tangent(C(0), C(1)), Rule::Tangent(C(2), C(0))]);
+        let out = solved(&s);
+        for (part, other, at) in [(0.0, 1, 1.0), (1.0, 2, 0.0)] {
+            let (p, way, _) = look(&out.sketch, 0, part);
+            let (q, along, _) = look(&out.sketch, other, at);
+            assert!(
+                p.dist(q) < 1e-9 && way.dist(along) < 1e-9,
+                "{way:?} for {along:?}"
+            );
+        }
+        assert_eq!((out.freedom, out.redundant), (2 * 8 - 1 - 2, vec![]));
+    }
+    // In the middle of one, where a line ends on it.
+    let s = sketch(&points, 0, &[fit(&[0, 1, 2, 3]), line(4, 5), line(4, 1)]);
+    let rules = [
+        Rule::Coincident(P(5), C(0)),
+        Rule::Tangent(C(1), C(0)),
+        Rule::Tangent(C(2), C(0)),
+    ];
+    let out = solved(&s.with(&rules)).sketch;
+    for (end, other) in [(5, 1), (1, 2)] {
+        let p = out.points[end];
+        let (part, far) = least(|part| look(&out, 0, part).0.dist(p));
+        let turn = look(&out, 0, part).1.cross(look(&out, other, 0.0).1);
+        assert!(far < 1e-9 && turn.abs() < 1e-6, "{far} and {turn}");
+    }
+}
+
+#[test]
+fn each_tangent_rule_is_about_the_next_end_two_curves_share() {
+    let points = [(0.0, 0.0), (10.0, 40.0), (70.0, 55.0), (100.0, 0.0)];
+    let s = sketch(&points, 0, &[fit(&[0, 1, 2, 3]), arc(4, 0, 3)]);
+    let mut s = s.with(&[Rule::Tangent(C(0), C(1))]);
+    s.points.push(v(50.0, -20.0));
+    s.curves[1] = arc(4, 3, 0);
+    let turns = |s: &Sketch| {
+        let turn = |a: f64, b: f64| look(s, 0, a).1.cross(look(s, 1, b).1).abs();
+        [turn(0.0, 1.0), turn(1.0, 0.0)]
+    };
+    let one = turns(&solved(&s).sketch);
+    assert!(one[0] < 1e-9 && one[1] > 0.1, "{one:?}");
+    s.rules.push(Rule::Tangent(C(1), C(0)));
+    let both = turns(&solved(&s).sketch);
+    assert!(both[0] < 1e-9 && both[1] < 1e-9, "{both:?}");
+    s.rules.push(Rule::Tangent(C(0), C(1)));
+    assert_eq!(solved(&s).redundant, [2]);
+}
+
+/// How fast a spline goes at the second point it goes through, as part of its mean speed there.
+fn speed(s: &Sketch) -> f64 {
+    match s.segment(0).unwrap() {
+        Segment::Spline { curve, .. } => curve.eval_ders(curve.knots()[4], 1)[1].norm(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_spline_gets_no_cusp_where_it_is_tangent() {
+    // Four points, the second with a line that goes on past the third: the spline could turn into
+    // that on the spot, by stopping there.
+    let line_on = |points: &[(f64, f64)]| {
+        let s = sketch(points, 0, &[fit(&[0, 1, 2, 3]), line(1, 4)]);
+        solved(&s.with(&[Rule::Tangent(C(0), C(1)), Rule::Coincident(P(2), C(1))])).sketch
+    };
+    let points = [
+        (91.0, 98.0),
+        (6.0, 97.0),
+        (-48.0, -72.0),
+        (34.0, -18.0),
+        (60.0, 44.0),
+    ];
+    let out = line_on(&points);
+    assert!(speed(&out) > 0.5, "{}: {out:?}", speed(&out));
+    let points = [
+        (37.0, 25.0),
+        (15.0, -96.0),
+        (-13.0, 48.0),
+        (-80.0, 49.0),
+        (-20.0, -33.0),
+    ];
+    let mut at = line_on(&points);
+    let start = at.points[4];
+    for k in 1..=10 {
+        let to = start.lerp(v(86.0, 52.0), f64::from(k) / 10.0);
+        at = drag_point(&at, 4, (to.x, to.y));
+        assert!(speed(&at) > 0.04, "{k}: {}", speed(&at));
+    }
+    // Where the spline slows down it is not made to stop: a closed one with a level line on it.
+    let points = [
+        (44.5, 61.0),
+        (88.0, 97.0),
+        (154.0, 35.0),
+        (206.5, -83.0),
+        (-75.0, 1.0),
+        (153.0, 49.0),
+    ];
+    let s = sketch(&points, 0, &[fit(&[0, 1, 2, 3, 0]), line(4, 5)]);
+    let rules = [Rule::Tangent(C(0), C(1)), Rule::Horizontal(C(1), None)];
+    let mut at = solved(&s.with(&rules)).sketch;
+    let start = at.points[0];
+    for k in 1..=4 {
+        let to = start + v(12.0, 9.0) * f64::from(k);
+        at = drag_point(&at, 0, (to.x, to.y));
+        assert!(at.points[0].dist(to) < 1e-3, "{k}: {at:?}");
+    }
+}
+
+#[test]
 fn points_of_a_spline_are_not_dragged_onto_each_other() {
     let points = [(0.0, 0.0), (30.0, 25.0), (70.0, 20.0), (100.0, 5.0)];
     for spline in [fit(&[0, 1, 2, 3, 0]), control(&[0, 1, 2, 3])] {
@@ -269,6 +480,40 @@ fn points_of_a_spline_are_not_dragged_onto_each_other() {
             "{out:?}"
         );
     }
+}
+
+#[test]
+fn curves_that_can_touch_are_found_to() {
+    // Some only where they do not go the same way yet, or not where the least is missing for it.
+    let line_on = |still, of: &[usize], points: [(f64, f64); 4]| {
+        sketch(&points, still, &[control(of), line(1, 3)])
+    };
+    for s in [
+        line_on(
+            0,
+            &[0, 1, 2],
+            [(1.0, 64.0), (105.5, -92.0), (84.0, -2.0), (35.0, -51.0)],
+        ),
+        line_on(
+            3,
+            &[0, 1, 2],
+            [(25.0, -21.0), (53.0, 11.0), (81.5, 20.0), (123.0, -58.0)],
+        ),
+        line_on(
+            0,
+            &[0, 1, 2, 0],
+            [(20.0, 6.0), (86.5, 32.0), (121.5, 72.0), (130.0, -68.0)],
+        ),
+    ] {
+        let out = solved(&s.with(&[Rule::Tangent(C(0), C(1))])).sketch;
+        assert!(touch(&out, 0, 1).1 < 1e-6, "{out:?}");
+        // And there it is found again.
+        assert_eq!(solved(&out).sketch, out);
+    }
+    // Also a circle far smaller than the spline is long.
+    let s = hill(&[(3.0, 5.3)], &[circle(3, 0.05)]);
+    let out = solved(&s.with(&[Rule::Tangent(C(0), C(1))])).sketch;
+    assert_eq!(solved(&out).sketch, out);
 }
 
 #[test]
@@ -296,6 +541,40 @@ fn a_fixed_spline_stays_and_what_is_already_on_it_adds_nothing() {
 }
 
 #[test]
+fn a_line_is_dragged_round_a_closed_spline() {
+    let around = |k: usize| {
+        let (sin, cos) = (k as f64 * std::f64::consts::TAU / 12.0).sin_cos();
+        (100.0 * cos, 60.0 * sin)
+    };
+    let mut points: Vec<_> = (0..12).map(around).collect();
+    points.extend([(-90.0, 61.0), (90.0, 61.0)]);
+    let all: Vec<usize> = (0..12).chain([0]).collect();
+    for spline in [fit(&all), control(&all)] {
+        let s = sketch(&points, 12, &[spline, line(12, 13)]);
+        let s = s.with(&[Rule::Tangent(C(0), C(1)), length(C(1), 180.0)]);
+        let mut at = solved(&s).sketch;
+        let start = at.points[13];
+        let mut round = 0.0;
+        // The end of the line goes round once, and the place where it touches goes along.
+        for k in 1..=60 {
+            let (sin, cos) = (f64::from(k) * -std::f64::consts::TAU / 60.0).sin_cos();
+            let to = v(start.x * cos - start.y * sin, start.x * sin + start.y * cos);
+            let before = touch(&at, 0, 1).0;
+            at = drag_point(&at, 13, (to.x, to.y));
+            let (now, far) = touch(&at, 0, 1);
+            assert!(
+                far < 1e-6 && (at.radius(1) - 180.0).abs() < 1e-9,
+                "{k}: {far}"
+            );
+            assert!(now.dist(before) < 45.0, "{k}: from {before:?} to {now:?}");
+            assert!(at.points[13].dist(to) < 1e-3, "{k}: {:?}", at.points[13]);
+            round += before.cross(now) / (before.norm() * now.norm());
+        }
+        assert!((round + std::f64::consts::TAU).abs() < 0.1, "{round}");
+    }
+}
+
+#[test]
 fn a_point_is_dragged_along_a_spline() {
     // Along the hill, as near to the pointer as it goes, and no further than the end.
     let s = solved(&hill(&[(3.0, 5.0)], &[]).with(&[Rule::Coincident(P(3), C(0))])).sketch;
@@ -305,6 +584,18 @@ fn a_point_is_dragged_along_a_spline() {
     assert!(there.points[3].dist(v(20.0, 0.0)) < 1e-6, "{there:?}");
     let there = drag_point(&s, 3, (25.0, 17.5));
     assert!(there.points[3].dist(v(15.0, 7.5)) < 1e-3, "{there:?}");
+    // A line that rocks on a flat hill touches it far from where it did.
+    let points = [
+        (0.0, 0.0),
+        (500.0, 10.0),
+        (1000.0, 0.0),
+        (450.0, 5.2),
+        (550.0, 5.2),
+    ];
+    let flat = sketch(&points, 3, &[control(&[0, 1, 2]), line(3, 4)]);
+    let flat = solved(&flat.with(&[Rule::Tangent(C(0), C(1)), length(C(1), 100.0)])).sketch;
+    let to = flat.points[4] + v(0.0, 0.5);
+    assert!(drag_point(&flat, 4, (to.x, to.y)).points[4].dist(to) < 1e-6);
 }
 
 #[test]
@@ -357,8 +648,6 @@ fn splines_that_mean_nothing_are_refused() {
     let mirrored = |a, b| Rule::Symmetric { a, b, over: C(5) };
     for rule in [
         Rule::Coincident(C(0), C(1)),
-        Rule::Tangent(C(0), C(2)),
-        mirrored(C(0), C(4)),
         Rule::Horizontal(C(0), None),
         Rule::Parallel(C(0), C(2)),
         Rule::Equal(C(0), C(4)),
@@ -374,7 +663,7 @@ fn splines_that_mean_nothing_are_refused() {
         },
         length(C(0), 50.0),
         apart(P(5), Some(C(0)), 5.0),
-        // Of another kind, and not of as many points.
+        mirrored(C(0), C(4)),
         mirrored(C(0), C(1)),
         mirrored(C(0), C(2)),
     ] {

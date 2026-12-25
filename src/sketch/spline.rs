@@ -89,7 +89,7 @@ impl Spline {
     }
 
     /// [`Spline::curve`] for the numbers `x`, or none where the points make no curve.
-    fn made(&self, x: &[f64]) -> Option<Rc<BSpline>> {
+    pub(super) fn made(&self, x: &[f64]) -> Option<Rc<BSpline>> {
         let points: Vec<Vec2> = self.points.iter().map(|&p| point(x, p)).collect();
         let mut last = self.last.borrow_mut();
         if let Some(found) = last.iter().find(|made| made.0 == points) {
@@ -109,9 +109,33 @@ impl Spline {
         self.points.iter().copied().zip(next.copied()).take(steps)
     }
 
+    /// Its first and last point, where it has ends.
+    pub(super) fn ends(&self) -> Option<(usize, usize)> {
+        match (self.closed, self.points.first(), self.points.last()) {
+            (false, Some(&a), Some(&b)) => Some((a, b)),
+            _ => None,
+        }
+    }
+
     /// Where it starts, for -1, or stops, for 1.
     pub(super) fn at_end(&self, end: f64) -> Spot {
         Spot::Own(if end < 0.0 { 0 } else { self.points.len() - 1 })
+    }
+
+    /// Those of its points that are on it whatever they do.
+    pub(super) fn on_it(&self) -> Vec<usize> {
+        match self.fit {
+            true => self.points.clone(),
+            false => self.ends().map_or(Vec::new(), |(a, b)| vec![a, b]),
+        }
+    }
+
+    /// Where point `p`, which is on it, is on it.
+    pub(super) fn spot(&self, p: usize) -> Spot {
+        match self.points.iter().position(|&q| q == p) {
+            Some(k) if self.on_it().contains(&p) => Spot::Own(k),
+            _ => Spot::Foot(p),
+        }
     }
 
     /// The place `spot`, or none where its points make no curve.
@@ -184,6 +208,12 @@ impl<'a> Place<'a> {
             foot: None,
             end: None,
         }
+    }
+
+    /// How far it is from the knot before it to the one after.
+    pub(super) fn chord(&self) -> f64 {
+        let knots = &self.curve.knots()[self.curve.degree() + self.span..];
+        self.curve.eval(knots[0]).dist(self.curve.eval(knots[1]))
     }
 
     /// Tells `pull` how fast something grows with each point, which grows as `with` says with where

@@ -209,7 +209,10 @@ through points they come from one solve of the equations between the slopes at i
 follows those, so they cost about as much as the curve. A point on a spline is measured from the
 place it is nearest to. Past an end that place goes on in the last span, so nothing changes at once
 there, and a point that is past an end when all else is true is put at that end, and the rest solved
-again.
+again. A spline that touches another curve along the way does so at a point of its own, a contact,
+that is on both curves, where both have one direction. It starts where the least is missing for that,
+and is no freedom of the sketch. The speed of a spline is a size that is
+kept wherever it is tangent, or it could turn there on the spot, in a cusp.
 
 What can still move is read from the slopes of the laws, reduced by one another until each has an
 unknown of its own (Markowitz's order): what is left without one is a sum of others and adds nothing,

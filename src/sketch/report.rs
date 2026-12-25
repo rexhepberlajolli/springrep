@@ -21,6 +21,7 @@ impl Model<'_> {
             true => Vec::new(),
             false => self.redundant(&laws, x, &motion)?,
         };
+        let held: usize = (0..self.rules.len()).map(|r| self.held(r, x)).sum();
         let moves = |v: usize| motion[v].abs() > NONE;
         let points_move: Vec<bool> = (0..sketch.points.len())
             .map(|p| moves(2 * p) || moves(2 * p + 1))
@@ -41,11 +42,25 @@ impl Model<'_> {
                 .zip(&self.radii)
                 .map(curve_moves)
                 .collect(),
-            freedom: n - reduced.own.len(),
+            // A contact that can move without the sketch is no freedom of that.
+            freedom: n - self.of_contacts.len() + held - reduced.own.len(),
             points_move,
             sketch: placed(sketch, self, x),
             redundant,
         })
+    }
+
+    /// In how many independent ways a rule holds the contact it has, if it has one.
+    fn held(&self, rule: usize, x: &[f64]) -> usize {
+        if !self.contacts.iter().any(|c| c.rule == rule) {
+            return 0;
+        }
+        let of_contact = |law| {
+            let row = slopes(law, x).into_iter();
+            row.filter(|e| self.of_contacts.contains(&e.0)).collect()
+        };
+        let rows = self.rules[rule].iter().map(of_contact).collect();
+        reduce(rows, x.len(), NONE).own.len()
     }
 
     /// The rules that add nothing at `x`, where `laws` are all there are and the sketch can move
@@ -63,7 +78,8 @@ impl Model<'_> {
             }
             self.spend(100 * size)?;
             let (own, rest) = apart(&sums, laws, rule);
-            if own.len() == self.rules[rule].len() {
+            // One is spent on each number of its contact.
+            if own.len() + self.held(rule, x) == self.rules[rule].len() {
                 sums = rest;
                 out.push(rule);
             }

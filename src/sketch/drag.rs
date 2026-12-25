@@ -78,12 +78,6 @@ impl Pull {
     }
 }
 
-/// The most any number differs.
-fn most(x: &[f64], y: &[f64]) -> f64 {
-    let apart = x.iter().zip(y).map(|(x, y)| (x - y).abs());
-    apart.fold(0.0, f64::max)
-}
-
 /// A pointer being followed.
 struct Chase<'a> {
     model: &'a Model<'a>,
@@ -93,6 +87,12 @@ struct Chase<'a> {
 }
 
 impl Model<'_> {
+    /// The most anything of the sketch moved.
+    fn moved(&self, x: &[f64], y: &[f64]) -> f64 {
+        let numbers = (0..x.len()).filter(|v| !self.of_contacts.contains(v));
+        numbers.map(|v| (x[v] - y[v]).abs()).fold(0.0, f64::max)
+    }
+
     /// Moves `x`, at which every rule is true, as near to where `pull` wants it as the rules allow.
     pub(super) fn follow(&self, sketch: &Sketch, x: &[f64], pull: &Pull) -> Result<Vec<f64>> {
         let mut x = x.to_vec();
@@ -200,7 +200,7 @@ impl Chase<'_> {
                 let mut y = aim;
                 let there = new.is_none()
                     && model.relax(&rules, &mut y)?
-                    && most(&y, &start) <= reach
+                    && model.moved(&y, &start) <= reach
                     && within(&y)
                     && model.crushed(&sizes, x, &y, least).is_empty();
                 let now = far(&self.pulls, &y);
@@ -217,8 +217,12 @@ impl Chase<'_> {
                 }
                 stay = (stay * 10.0).max(1e-6);
             }
-            let low = |k: usize| model.sizes[k].left(x, x) < 10.0 * tol::RESOLVED;
-            if let Some(k) = stop.filter(|&k| low(k) || closer <= CLOSER) {
+            // To hold how fast a spline goes at the least changes much, unless it is nearly there.
+            let holds = |k: usize| match (&model.sizes[k], model.sizes[k].left(x, x)) {
+                (Size::Speed(..), left) => left < 2.0 * tol::RESOLVED,
+                (_, left) => left < 10.0 * tol::RESOLVED || closer <= CLOSER,
+            };
+            if let Some(k) = stop.filter(|&k| holds(k)) {
                 return Ok(Some(k));
             }
             if closer <= CLOSER {

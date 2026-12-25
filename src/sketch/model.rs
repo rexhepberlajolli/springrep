@@ -1,10 +1,11 @@
 //! Finding numbers near those of a sketch for which its laws are true.
 
-use std::cell::Cell;
+use std::{cell::Cell, ops::Range, rc::Rc};
 
 use super::{
     Curve, LIMIT, NOTHING, Rule, Sketch,
-    laws::{Law, Laws, Measure, Span, Tie, Var, point, vector},
+    contact::Contact,
+    laws::{Law, Laws, Measure, Span, Tie, Var, Way, point, vector},
     sparse::{Plan, Row},
     spline::Spline,
 };
@@ -26,6 +27,9 @@ const STAY: f64 = 1e-7;
 const KEEP: f64 = 1e-4;
 const KEEP_TIMES: f64 = 100.0;
 
+/// The length of a line, in mm, that is as far from nothing as a spline of even speed.
+const EVEN: f64 = 2.0;
+
 /// The most steps towards one set of laws.
 const MOST_STEPS: usize = 100;
 
@@ -33,6 +37,10 @@ const MOST_STEPS: usize = 100;
 pub(super) enum Size {
     /// A length, that turns by less than a right angle in one step.
     Line(Span),
+    /// How fast a spline goes at a point on it, that turns as little: where it hardly goes it has a
+    /// cusp. It is [`EVEN`] where it goes as fast as from the knot before to the one after, which
+    /// were so far apart to begin with.
+    Speed(Rc<Spline>, usize, f64),
     Radius(Var),
     /// The centre and ends of an arc, which goes neither to nothing nor past a whole turn.
     Sweep(usize, Span),
@@ -45,6 +53,13 @@ impl Size {
             Size::Line(span) => {
                 let new = vector(y, span);
                 new.norm().copysign(new.dot(vector(x, span)))
+            }
+            Size::Speed(ref spline, p, _) => {
+                let at = |x| spline.at(x, spline.spot(p));
+                at(x).zip(at(y)).map_or(0.0, |(old, new)| {
+                    let speed = EVEN * new.ders[1].norm() / new.chord();
+                    speed.copysign(new.ders[1].dot(old.ders[1]))
+                })
             }
             Size::Radius(v) => y[v],
             Size::Sweep(c, (from, to)) => {
@@ -63,11 +78,13 @@ impl Size {
     }
 
     /// Whether anything in `net` changes it.
-    fn is_in(&self, net: &Net) -> bool {
+    fn is_in(&self, net: &Net, of_contacts: &Range<usize>) -> bool {
         let moves = |v: usize| net.place[v] != usize::MAX;
         let point = |p: usize| moves(2 * p) || moves(2 * p + 1);
         match *self {
             Size::Line((a, b)) => point(a) || point(b),
+            Size::Speed(_, p, _) if of_contacts.contains(&(2 * p)) => point(p),
+            Size::Speed(ref s, ..) => s.points.iter().any(|&p| point(p)),
             Size::Radius(v) => moves(v),
             Size::Sweep(c, (a, b)) => point(c) || point(a) || point(b),
         }
@@ -75,18 +92,40 @@ impl Size {
 
     /// The law that keeps it at `value`.
     pub(super) fn held(&self, value: f64) -> Law {
-        let measure = match *self {
-            Size::Line(span) | Size::Sweep(_, span) => Measure::Length(span),
-            Size::Radius(v) => Measure::Number(v),
+        let (measure, one) = match self {
+            Size::Line(span) | Size::Sweep(_, span) => (Measure::Length(Way::Span(*span)), 1.0),
+            Size::Speed(spline, p, chord) => (
+                Measure::Length(Way::Along(spline.clone(), *p)),
+                *chord / EVEN,
+            ),
+            Size::Radius(v) => (Measure::Number(*v), 1.0),
         };
-        Law::new(vec![(1.0, measure)], value)
+        Law::new(vec![(1.0, measure)], value * one)
+    }
+}
+
+/// The work a call has left.
+pub(super) struct Work<'a> {
+    ctx: &'a Ctx,
+    left: Cell<u64>,
+}
+
+impl Work<'_> {
+    pub(super) fn spend(&self, amount: usize) -> Result<()> {
+        self.ctx.poll()?;
+        match self.left.get().checked_sub(amount as u64) {
+            Some(left) => {
+                self.left.set(left);
+                Ok(())
+            }
+            None => Err(Error::Unsupported("a sketch with so many rules".into())),
+        }
     }
 }
 
 /// A sketch with its laws.
 pub(super) struct Model<'a> {
-    pub(super) ctx: &'a Ctx,
-    left: Cell<u64>,
+    pub(super) work: Work<'a>,
     /// Its numbers as it came.
     pub(super) start: Vec<f64>,
     pub(super) radii: Vec<Option<Var>>,
@@ -97,11 +136,19 @@ pub(super) struct Model<'a> {
     /// For a rule that makes a line level or upright, the law that turns it there.
     turning: Vec<Option<Law>>,
     pub(super) sizes: Vec<Size>,
+    pub(super) contacts: Vec<Contact>,
+    /// The numbers that are only of contacts.
+    pub(super) of_contacts: Range<usize>,
 }
 
 impl<'a> Model<'a> {
     pub(super) fn new(ctx: &'a Ctx, sketch: &Sketch) -> Result<Model<'a>> {
-        let laws = Laws::new(sketch)?;
+        let work = Work {
+            ctx,
+            left: Cell::new(MOST_WORK),
+        };
+        let mut laws = Laws::new(sketch)?;
+        laws.touch(&work)?;
         let rules: Vec<Vec<Law>> = sketch
             .rules
             .iter()
@@ -124,33 +171,33 @@ impl<'a> Model<'a> {
         // Two circles that touch have two centres, or they would be one circle.
         for (rule, laws_of) in sketch.rules.iter().zip(&rules) {
             if let (Rule::Tangent(..), [law]) = (rule, &laws_of[..])
-                && let [(_, Measure::Length(span)), ..] = law.parts[..]
+                && let [(_, Measure::Length(Way::Span(span))), ..] = law.parts[..]
                 && vector(&laws.start, span).norm() > NOTHING
             {
                 sizes.push(Size::Line(span));
             }
         }
+        // And a spline goes on where it has a direction, or it could turn there at once.
+        for way in rules.iter().flatten().flat_map(|law| law.ways()) {
+            if let (Way::Along(spline, p), (_, Some(place))) = (way, way.at(&laws.start)) {
+                sizes.push(Size::Speed(spline.clone(), *p, place.chord()));
+            }
+        }
         Ok(Model {
-            ctx,
-            left: Cell::new(MOST_WORK),
+            work,
             own: laws.own(),
             rules,
             turning: sketch.rules.iter().map(|r| laws.turning(r)).collect(),
             sizes,
+            of_contacts: laws.of_contacts(),
+            contacts: laws.contacts,
             radii: laws.radii,
             start: laws.start,
         })
     }
 
     pub(super) fn spend(&self, amount: usize) -> Result<()> {
-        self.ctx.poll()?;
-        match self.left.get().checked_sub(amount as u64) {
-            Some(left) => {
-                self.left.set(left);
-                Ok(())
-            }
-            None => Err(Error::Unsupported("a sketch with so many rules".into())),
-        }
+        self.work.spend(amount)
     }
 
     /// Whether the rule is true at `x`.
@@ -183,6 +230,9 @@ impl<'a> Model<'a> {
             if !waiting {
                 break;
             }
+        }
+        for contact in self.contacts.iter().filter(|c| !on.contains(&c.rule)) {
+            contact.find(&self.work, &mut x, 0)?;
         }
         let sound = within(&x) && self.sizes.iter().all(|s| s.left(&x, &x) > NOTHING);
         Ok(sound.then_some(x))
@@ -217,7 +267,7 @@ impl<'a> Model<'a> {
     /// The sizes that `net` can change.
     pub(super) fn sizes_in(&self, net: &Net) -> Vec<usize> {
         (0..self.sizes.len())
-            .filter(|&k| self.sizes[k].is_in(net))
+            .filter(|&k| self.sizes[k].is_in(net, &self.of_contacts))
             .collect()
     }
 

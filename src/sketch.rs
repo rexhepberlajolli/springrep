@@ -6,13 +6,14 @@
 //! closes to the bit. The rest is solved by damped least squares from where the numbers are, each
 //! set of rules with nothing in common on its own, so that a rule keeps the side, the sense and the
 //! direction it has and nothing jumps to its mirror image. A step in which a line turns back on
-//! itself, a radius goes to nothing or an arc opens past its ends is not taken, and a sketch that
-//! could only be solved that way is not solved.
+//! itself, a radius goes to nothing, an arc opens past its ends or a spline gets a cusp where it is
+//! tangent is not taken, and a sketch that could only be solved that way is not solved.
 //!
 //! Solving uses only sums, products, quotients and square roots, which are the same to the bit on
 //! every platform, and its work is counted, not timed.
 
 mod conflict;
+mod contact;
 mod drag;
 mod laws;
 mod model;
@@ -113,8 +114,9 @@ pub enum Rule {
     Perpendicular(Item, Item),
     /// Two lines on one line.
     Collinear(Item, Item),
-    /// A line and a circle or arc, or two of these. When a point is on both, as an end they share,
-    /// they touch there.
+    /// Two curves, not both lines. When a point is on both, as an end they share, they touch there,
+    /// and else somewhere. Where they share more points, as two curves that make a loop, each more
+    /// of these rules about the same two is about the next one.
     Tangent(Item, Item),
     /// Two lines as long as each other, or two circles or arcs of one radius.
     Equal(Item, Item),
