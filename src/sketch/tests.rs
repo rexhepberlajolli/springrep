@@ -70,7 +70,7 @@ impl Sketch {
 }
 
 #[track_caller]
-fn solved(s: &Sketch) -> Sketch {
+fn solved(s: &Sketch) -> Solved {
     match solve(s).unwrap() {
         Outcome::Solved(out) => out,
         Outcome::Conflicting(c) => panic!("conflicts {c:?} in {s:?}"),
@@ -343,7 +343,8 @@ fn each_rule_moves_what_is_free_the_shortest_way() {
         let s = s.with(&rules);
         let out = solved(&s);
         println!("{rules:?}");
-        assert_at(&out, &points);
+        assert_at(&out.sketch, &points);
+        assert_eq!(out.redundant, [0; 0], "{rules:?}");
     }
 }
 
@@ -359,7 +360,7 @@ fn radii_and_lengths_become_equal_half_way() {
     ];
     let curves = [circle(0, 3.0), circle(1, 5.0), line(2, 3), line(4, 5)];
     let s = sketch(&points, 0, &curves).with(&[Rule::Equal(C(0), C(1)), Rule::Equal(C(2), C(3))]);
-    let out = solved(&s);
+    let out = solved(&s).sketch;
     assert_eq!(out.radius(0).to_bits(), out.radius(1).to_bits());
     assert!((out.radius(0) - 4.0).abs() < 1e-9);
     for k in [2, 3] {
@@ -375,8 +376,10 @@ fn arcs_touch_at_the_end_they_share_on_the_side_they_are() {
         let points = [(0.0, 0.0), (10.0, 0.0), (0.0, 10.0), centre, to];
         let s = sketch(&points, 3, &[arc(0, 1, 2), arc(3, 2, 4)]);
         let out = solved(&s.with(&[Rule::Tangent(C(1), C(0))]));
-        let at = out.points[3];
+        let at = out.sketch.points[3];
         assert!(at.x.abs() < 1e-9 && (at.y - centre.1).abs() < 1.0, "{at:?}");
+        // Along the line, and round the arc.
+        assert_eq!(out.freedom, 2);
     }
 }
 
@@ -397,7 +400,8 @@ fn an_arc_is_mirrored_whole() {
         a: C(1),
         b: C(2),
         over: C(0),
-    }]));
+    }]))
+    .sketch;
     for (a, b) in [(2, 5), (3, 7), (4, 6)] {
         let (a, b) = (out.points[a], out.points[b]);
         assert!(a.dist(v(-b.x, b.y)) < 1e-9, "{a:?} and {b:?}");
@@ -422,7 +426,12 @@ fn what_is_fixed_stays_where_it_is() {
         fixed.rules.push(Rule::Coincident(P(6 + k), C(k)));
     }
     let out = solved(&fixed);
-    assert_eq!((&out.points[..6], &out.curves), (&s.points[..], &s.curves));
+    assert_eq!(
+        (&out.sketch.points[..6], &out.sketch.curves),
+        (&s.points[..], &s.curves)
+    );
+    assert_eq!((out.freedom, out.redundant), (3, vec![]));
+    assert_eq!(out.curves_move, [false; 3]);
     // And a size of one that is fixed cannot be another.
     for (k, rule) in [
         length(C(0), 12.0),
@@ -514,7 +523,7 @@ fn a_rule_keeps_the_side_sense_and_direction_it_has() {
             &[line(from, to)],
         );
         let out = solved(&s.with(&[apart(P(2), Some(C(0)), 80.0)]));
-        assert_at(&out, &[(0.0, 0.0), (10.0, 0.0), (5.0, -80.0)]);
+        assert_at(&out.sketch, &[(0.0, 0.0), (10.0, 0.0), (5.0, -80.0)]);
     }
     // A line drawn against another stays against it, however near to square it was.
     let s = sketch(
@@ -522,7 +531,7 @@ fn a_rule_keeps_the_side_sense_and_direction_it_has() {
         3,
         &[line(0, 1), line(2, 3)],
     );
-    let out = solved(&s.with(&[Rule::Parallel(C(0), C(1))]));
+    let out = solved(&s.with(&[Rule::Parallel(C(0), C(1))])).sketch;
     assert!(out.points[3].x < -1.0 && (out.points[3].y - 5.0).abs() < 1e-9);
     // An angle grows on the side it is on, far past where the nearer answer would be the mirrored.
     for side in [1.0, -1.0] {
@@ -536,7 +545,7 @@ fn a_rule_keeps_the_side_sense_and_direction_it_has() {
             b: C(1),
             degrees,
         };
-        let out = solved(&s.with(&[length(C(1), 10.0), angle(150.0)]));
+        let out = solved(&s.with(&[length(C(1), 10.0), angle(150.0)])).sketch;
         let x = 10.0 * (0.75_f64).sqrt();
         assert_at(&out, &[(0.0, 0.0), (10.0, 0.0), (-x, side * 5.0)]);
     }
@@ -557,7 +566,10 @@ fn a_rule_keeps_the_side_sense_and_direction_it_has() {
             Rule::Radius { a: C(1), value },
             Rule::Tangent(C(0), C(1)),
         ];
-        assert_at(&solved(&two(x).with(&rules)), &[(0.0, 0.0), (at, 0.0)]);
+        assert_at(
+            &solved(&two(x).with(&rules)).sketch,
+            &[(0.0, 0.0), (at, 0.0)],
+        );
     }
 }
 
@@ -565,7 +577,7 @@ fn a_rule_keeps_the_side_sense_and_direction_it_has() {
 fn a_steep_line_is_turned_level_and_not_crushed() {
     for (x, y) in [(3.0, 100.0), (0.0, 100.0), (-3.0, -100.0)] {
         let s = sketch(&[(0.0, 0.0), (x, y)], 1, &[line(0, 1)]);
-        let out = solved(&s.with(&[Rule::Horizontal(C(0), None)]));
+        let out = solved(&s.with(&[Rule::Horizontal(C(0), None)])).sketch;
         assert_eq!(out.points[1].y.to_bits(), out.points[0].y.to_bits());
         assert!(
             out.points[1].x * if x < 0.0 { -1.0 } else { 1.0 } > 50.0,
@@ -579,7 +591,10 @@ fn a_steep_line_is_turned_level_and_not_crushed() {
 struct Plate;
 
 impl Plate {
+    const BOTTOM: usize = 0;
     const RIGHT: usize = 1;
+    const TOP: usize = 2;
+    const LEFT: usize = 3;
     const CORNER: usize = 4;
     const HOLE: usize = 8;
     /// The rules that are dimensions.
@@ -660,20 +675,82 @@ fn a_rounded_plate_follows_its_dimensions() {
     // The sides touch the arcs at ends they share, where a distance between them has no slope.
     let mut s = Plate::sized(600.0, 400.0, 30.0);
     let before = solved(&s);
+    assert_eq!((before.freedom, before.redundant), (0, vec![]));
     // What is solved stays where it is, to the bit.
-    assert_eq!(before, s);
+    assert_eq!(before.sketch, s);
+    assert!(!before.points_move.contains(&true) && !before.curves_move.contains(&true));
     set(&mut s, Plate::WIDTH, 900.0);
-    let wide = solved(&s);
+    let wide = solved(&s).sketch;
     assert_at(&wide, &Plate::points(900.0, 400.0, 30.0));
     let mut s = wide;
     set(&mut s, Plate::RADIUS, 199.0);
-    let round = solved(&s);
+    let round = solved(&s).sketch;
     // The left end of the bottom side is still, so the left side moves away from it.
     let moved: Vec<_> = Plate::points(900.0, 400.0, 199.0)
         .iter()
         .map(|&(x, y)| (x - 169.0, y))
         .collect();
     assert_at(&round, &moved);
+}
+
+#[test]
+fn what_can_still_move_is_told() {
+    let out = solved(&Plate::without(&[Plate::WIDTH, Plate::RADIUS + 5]));
+    assert_eq!(out.freedom, 2);
+    let moving: Vec<usize> = (0..13).filter(|&p| out.points_move[p]).collect();
+    // The right end of the plate and nothing else; the hole can change its size.
+    assert_eq!(moving, [1, 2, 3, 4, 8, 9]);
+    let moving: Vec<usize> = (0..9).filter(|&k| out.curves_move[k]).collect();
+    let expected = [Plate::BOTTOM, Plate::RIGHT, Plate::TOP, 4, 5, Plate::HOLE];
+    assert_eq!(moving, expected);
+    // With nothing said everything can.
+    let mut s = Plate::sized(600.0, 400.0, 30.0);
+    s.rules.clear();
+    s.still.clear();
+    // Two for each point and one for the hole, less one for each arc.
+    assert_eq!(solved(&s).freedom, 26 + 1 - 4);
+}
+
+#[test]
+fn the_last_rule_that_adds_nothing_is_named() {
+    let plate = Plate::sized(600.0, 400.0, 30.0);
+    let more = plate.rules.len();
+    for rule in [
+        Rule::Vertical(C(Plate::RIGHT), None),
+        Rule::Parallel(C(Plate::LEFT), C(Plate::RIGHT)),
+        apart(P(12), Some(C(Plate::RIGHT)), 500.0),
+        apart(C(Plate::LEFT), Some(C(Plate::RIGHT)), 600.0),
+        Rule::Concentric(C(Plate::CORNER), C(Plate::CORNER)),
+        Rule::Fix(P(3)),
+    ] {
+        if matches!(rule, Rule::Concentric(..)) {
+            // A thing is always where it is itself, but that is no rule.
+            assert!(matches!(
+                solve(&plate.with(&[rule])),
+                Err(Error::InvalidInput(_))
+            ));
+            continue;
+        }
+        let out = solved(&plate.with(&[rule]));
+        assert_eq!((out.redundant, out.freedom), (vec![more], 0), "{rule:?}");
+    }
+    // Two of three corners that are square make the fourth, whatever is said first.
+    let four = [(0.0, 0.0), (10.0, 0.0), (10.0, 5.0), (0.0, 5.0)];
+    let sides: Vec<Curve> = (0..4).map(|k| line(k, (k + 1) % 4)).collect();
+    let square: Vec<Rule> = (0..4)
+        .map(|k| Rule::Perpendicular(C(k), C((k + 1) % 4)))
+        .collect();
+    let out = solved(&sketch(&four, 0, &sides).with(&square));
+    assert_eq!((out.redundant, out.freedom), (vec![3], 5));
+}
+
+#[test]
+fn a_rule_that_only_seems_to_add_nothing_is_not_named() {
+    // A point as far from both ends of a base as they allow lies on it. There neither distance has a
+    // slope of its own, but without either the point can go round.
+    let s = sketch(&[(0.0, 0.0), (70.0, 0.0), (30.0, 0.0)], 2, &[]);
+    let rules = [apart(P(0), Some(P(2)), 30.0), apart(P(1), Some(P(2)), 40.0)];
+    assert_eq!(solved(&s.with(&rules)).redundant, [0; 0]);
 }
 
 #[test]
@@ -710,7 +787,7 @@ fn lengths_that_do_not_reach_are_a_conflict() {
         &[line(0, 1), line(1, 2), line(2, 0)],
     );
     let sides = |c| [length(C(0), 30.0), length(C(1), 40.0), length(C(2), c)];
-    solved(&s.with(&sides(69.0)));
+    assert_eq!(solved(&s.with(&sides(69.0))).freedom, 3);
     assert_eq!(conflicts(&s.with(&sides(71.0))), [[0, 1, 2]]);
 }
 
@@ -776,7 +853,7 @@ fn a_free_radius_does_not_turn_corners_inside_out() {
             apart(P(3), Some(C(9)), 650.0),
         ])
     };
-    let out = solved(&s);
+    let out = solved(&s).sketch;
     for k in 0..4 {
         assert!(out.radius(Plate::CORNER + k) > 1.0, "{out:?}");
         let (a, b) = (
@@ -814,7 +891,7 @@ fn points_that_are_one_are_one_to_the_bit() {
             assert_eq!(bits(a), bits(b));
         }
     };
-    let out = solved(&s);
+    let out = solved(&s).sketch;
     same(&out);
 }
 

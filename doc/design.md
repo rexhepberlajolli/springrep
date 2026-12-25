@@ -200,9 +200,12 @@ opposite direction, so that no rule is met the wrong way round. No step turns a 
 takes a radius to nothing or an arc past its ends, and one that nearly would is taken again with those
 sizes kept.
 
-When not all rules can be true, they are taken one after another, and the one that cannot join is
-reported with the few that it cannot be true with: those its slope is a sum of (the slopes reduced by
-one another in Markowitz's order), and those that are broken without it, less each that is not needed.
+What can still move is read from the slopes of the laws, reduced by one another until each has an
+unknown of its own (Markowitz's order): what is left without one is a sum of others and adds nothing,
+if it is also true after the sketch has moved a little without it. When not all rules can be true,
+they are taken one after another, and the one that cannot join is reported with the few that it cannot
+be true with: those its slope is a sum of, and those that are broken without it, less each that is not
+needed.
 
 A periodic B-spline of any degree up to 3 is made from its knots and control points
 (`BSpline::periodic`, the first `p` points repeated after the rest and the knots a period apart at

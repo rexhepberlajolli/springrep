@@ -15,6 +15,7 @@
 mod conflict;
 mod laws;
 mod model;
+mod report;
 mod sparse;
 
 use crate::{Result, ctx::Ctx, math::Vec2};
@@ -143,11 +144,24 @@ impl Rule {
 /// What came of solving a sketch.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Outcome {
-    /// The sketch with every rule true.
-    Solved(Sketch),
+    Solved(Solved),
     /// Not every rule can be true near where the sketch is. Each list is rules that cannot be true
     /// together, though they can without any one of them.
     Conflicting(Vec<Vec<usize>>),
+}
+
+/// A sketch in which every rule is true.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Solved {
+    pub sketch: Sketch,
+    /// In how many independent ways it can still move.
+    pub freedom: usize,
+    /// Whether each point can still move.
+    pub points_move: Vec<bool>,
+    /// Whether each curve can still move or change its size.
+    pub curves_move: Vec<bool>,
+    /// The rules that add nothing to the others, the last ones where there is a choice.
+    pub redundant: Vec<usize>,
 }
 
 /// Moves the points of `sketch` as little as it takes to make its rules true.
@@ -171,7 +185,7 @@ pub(crate) fn solve_in(ctx: &Ctx, sketch: &Sketch) -> Result<Outcome> {
             Err(conflicts) => return Ok(Outcome::Conflicting(conflicts)),
         },
     };
-    Ok(Outcome::Solved(placed(sketch, &model, &x)))
+    model.report(sketch, &x).map(Outcome::Solved)
 }
 
 /// `sketch` with the numbers `x`.

@@ -215,3 +215,28 @@ pub(super) fn reduce(mut rows: Vec<Row>, n: usize, least: f64) -> Reduced {
     }
     out
 }
+
+impl Reduced {
+    /// A motion of `n` unknowns that every row allows, with a part of each that there is: an
+    /// unknown that stays in it stays in all of them.
+    pub(super) fn motion(&self, n: usize) -> Vec<f64> {
+        // Each unknown that is free goes by a different, odd amount, so that no two cancel.
+        let mut out: Vec<f64> = (0..n)
+            .map(|k| 1.0 + (k as f64 * 0.618_033_988_749_894_9).fract())
+            .collect();
+        for &(column, _) in &self.own {
+            out[column] = 0.0;
+        }
+        for (column, row) in self.own.iter().rev() {
+            let (mut own, mut sum) = (1.0, 0.0);
+            for &(c, v) in row.iter().filter(|e| e.0 < n) {
+                match c == *column {
+                    true => own = v,
+                    false => sum += v * out[c],
+                }
+            }
+            out[*column] = -sum / own;
+        }
+        out
+    }
+}
