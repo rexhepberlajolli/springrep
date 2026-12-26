@@ -833,13 +833,13 @@ fn apart_pair(a: FaceId, b: FaceId) -> (String, String) {
     (name(a), name(b))
 }
 
+/// The two parts of a face that was split are still told apart as that.
 fn named_apart(body: &Brep) -> Brep {
     let mut apart = body.clone();
     for f in body.face_ids() {
-        apart.set_face_names(
-            f,
-            std::iter::once(FaceName::new(APART, format!("f{}", f.index()))).collect(),
-        );
+        let own = FaceName::new(APART, format!("f{}", f.index()));
+        let parts = body.face(f).names.iter().filter(|n| n.is_part()).cloned();
+        apart.set_face_names(f, parts.chain([own]).collect());
     }
     apart
 }
@@ -6469,8 +6469,14 @@ fn wall_end(body: &Brep, pk: &Picked, o: &Outline, v: VertexId, spline: bool) ->
                 .any(|&g| boolean::same_domain(&body.face(f).surface, &body.face(g).surface))
         })
         .collect();
-    let [f] = others.as_slice() else {
-        return unsupported();
+    // The two parts of a face that was split are as good as that face.
+    let parts = |f: &FaceId, g: &FaceId| {
+        FaceName::are_split(&body.face(*f).names, &body.face(*g).names)
+            && boolean::same_domain(&body.face(*f).surface, &body.face(*g).surface)
+    };
+    let f = match others.as_slice() {
+        [f, rest @ ..] if rest.iter().all(|g| parts(f, g)) => f,
+        _ => return unsupported(),
     };
     let at = body.vertex(v).point;
     let along = leaving(body, pk.edge, v)

@@ -586,8 +586,8 @@ fn on_surface(s: &Surface, t: &Trim, within: f64) -> bool {
     })
 }
 
-/// Faces on one surface, facing one way, that share an edge become one face; with `by_name`, only
-/// those of the same names.
+/// Faces on one surface, facing one way, that share an edge become one face, but for the two parts
+/// of a face that was split; with `by_name`, only those of the same names.
 pub(super) fn merge_same_domain(
     ctx: &Ctx,
     faces: Vec<OutFace>,
@@ -681,6 +681,14 @@ pub(super) fn merge_same_domain(
         // surface too: surfaces each within the tolerance of the next can drift apart along a run.
         let (root, other) = (rf.min(rg), rf.max(rg));
         if !members[other].iter().all(|&x| same(root, x)) {
+            continue;
+        }
+        // A third face that lies level with both parts of a split joins only one of them.
+        let are_split = |&x: &usize| {
+            let mut others = members[other].iter();
+            others.any(|&y| FaceName::are_split(&faces[x].names, &faces[y].names))
+        };
+        if members[root].iter().any(are_split) {
             continue;
         }
         parent[other] = root;

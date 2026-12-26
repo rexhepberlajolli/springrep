@@ -4,9 +4,10 @@ use std::f64::consts::PI;
 
 use springrep::{
     Error,
+    blend::{chamfer_edges, chamfer_vertices, fillet_edges},
     boolean::difference,
     check,
-    edit::split_face,
+    edit::{pull_faces, split_face},
     geom::BSpline,
     math::{Frame, Point3, Vec2, Vec3},
     measure::{edge_at, face_area, face_at, volume},
@@ -67,6 +68,16 @@ fn split(b: &Brep, on: Point3, (p, q): (Point3, Point3), feature: &str, areas: [
 fn assert_valid(b: &Brep) {
     let issues = check::check(b);
     assert!(issues.is_empty(), "{issues:?}");
+}
+
+fn part(b: &Brep, name: &str) -> FaceId {
+    let mut all = b.face_ids().filter(|&f| {
+        let names = &b.face(f).names;
+        names.iter().any(|n| n.to_string() == name)
+    });
+    let found = all.next().unwrap_or_else(|| panic!("no {name}"));
+    assert_eq!(all.next(), None, "{name} twice");
+    found
 }
 
 const TOP: Point3 = Vec3::new(50.0, 40.0, UP);
@@ -224,4 +235,132 @@ fn a_line_that_does_not_cut_a_face_in_two_is_refused() {
         refused(&u, on, at(0.0, f64::from(y), UP), end);
     }
     refused(&u, on, at(0.0, 30.0, UP), at(90.0, 30.0, UP));
+}
+
+/// The top of the cube in parts: 30 to the left, and what is right of that at 50 to the back.
+fn thirds() -> Brep {
+    let b = split(
+        &cube(),
+        TOP,
+        (at(30.0, 0.0, UP), at(30.0, 80.0, UP)),
+        "s1",
+        [2400.0, 5600.0],
+    );
+    split(
+        &b,
+        TOP,
+        (at(30.0, 50.0, UP), at(100.0, 50.0, UP)),
+        "s2",
+        [2100.0, 3500.0],
+    )
+}
+
+#[test]
+fn the_parts_stay_apart_in_the_blends_and_the_booleans_after_it() {
+    let b = thirds();
+    let assert_parts = |out: &Brep, more: f64, faces: usize| {
+        assert_valid(out);
+        let off = volume(out) - volume(&b);
+        assert!((off - more).abs() < 1e-6, "{off} and not {more}");
+        assert_eq!(out.face_count(), b.face_count() + faces);
+        for name in ["s1.left_part", "s2.left_part", "s2.right_part"] {
+            part(out, name);
+        }
+    };
+    let round = (PI / 4.0 - 1.0) * 25.0;
+    let edge = |p| place(&b, p).0;
+    // On an edge that a line cuts in two, across the lines, and away from them.
+    let ends = [
+        (at(60.0, 0.0, UP), 100.0),
+        (at(10.0, 80.0, UP), 100.0),
+        (at(100.0, 70.0, UP), 80.0),
+        (at(0.0, 20.0, UP), 80.0),
+        (at(100.0, 0.0, 20.0), 60.0),
+        (at(50.0, 0.0, 0.0), 100.0),
+    ];
+    for (p, long) in ends {
+        let out = fillet_edges(&b, &[edge(p)], 5.0, "f").unwrap();
+        assert_parts(&out, round * long, 1);
+        let out = chamfer_edges(&b, &[edge(p)], 5.0, "c").unwrap();
+        assert_parts(&out, -12.5 * long, 1);
+    }
+    let corner = |p: Point3| {
+        let mut all = b.vertex_ids();
+        all.find(|&v| b.vertex(v).point.dist(p) < 1e-9).unwrap()
+    };
+    let out = chamfer_vertices(&b, &[corner(at(0.0, 0.0, UP))], 6.0, "c").unwrap();
+    assert_parts(&out, -36.0, 1);
+    assert_parts(&drill(&b, 30.0, 40.0, 10.0), -6000.0 * PI, 1);
+    // An upright edge below the end of a line from corner to corner.
+    let across = (at(0.0, 0.0, UP), at(100.0, 80.0, UP));
+    let halves = split(&cube(), TOP, across, "s", [4000.0, 4000.0]);
+    let upright = place(&halves, at(0.0, 0.0, 30.0)).0;
+    let out = fillet_edges(&halves, &[upright], 5.0, "f").unwrap();
+    assert_valid(&out);
+    assert!((volume(&out) - volume(&b) - round * UP).abs() < 1e-6);
+    // Where a line is there is nothing to round or to cut off.
+    assert!(fillet_edges(&b, &[edge(at(30.0, 10.0, UP))], 5.0, "f").is_err());
+    assert!(chamfer_vertices(&b, &[corner(at(30.0, 0.0, UP))], 5.0, "c").is_err());
+}
+
+#[test]
+fn a_part_is_pulled_and_its_walls_stand_on_the_lines() {
+    let b = thirds();
+    let pull = |name: &str, by: f64| {
+        let out = pull_faces(&b, &[part(&b, name)], by, "p").unwrap();
+        assert_valid(&out);
+        out
+    };
+    for by in [7.0, -7.0, -UP] {
+        for (name, area) in [
+            ("s1.left_part", 2400.0),
+            ("s2.left_part", 2100.0),
+            ("s2.right_part", 3500.0),
+        ] {
+            let off = volume(&pull(name, by)) - volume(&b);
+            assert!((off - area * by).abs() < 1e-6, "{name} {by}: {off}");
+        }
+    }
+    // The two walls of the part in the corner, and all of the top beside it stays where it is.
+    let out = pull("s2.left_part", -7.0);
+    assert_eq!(out.face_count(), b.face_count() + 2);
+    for p in [at(30.0, 60.0, UP - 3.0), at(60.0, 50.0, UP - 3.0)] {
+        assert!(face_at(&out, p).unwrap().1 < 1e-9);
+    }
+    // Rounded, the corner is filled up, also where it ends between two parts of the top.
+    let corner = place(&out, at(30.0, 50.0, UP - 3.0)).0;
+    let filled = fillet_edges(&out, &[corner], 5.0, "f").unwrap();
+    assert_valid(&filled);
+    let more = volume(&filled) - volume(&out);
+    assert!(
+        (more - (1.0 - PI / 4.0) * 25.0 * 7.0).abs() < 1e-6,
+        "{more}"
+    );
+    // The line that another one ends on is two edges, and has one wall.
+    for (by, z) in [(-7.0, UP), (7.0, UP)] {
+        let out = pull("s1.left_part", by);
+        assert_eq!(out.face_count(), b.face_count() + 1);
+        let edge = place(&out, at(30.0, 20.0, z)).0;
+        let out = fillet_edges(&out, &[edge], 2.0, "f").unwrap();
+        assert_valid(&out);
+        for name in ["s1.left_part", "s2.left_part", "s2.right_part"] {
+            part(&out, name);
+        }
+    }
+    // Both edges of a step are rounded: off above, and filled up below.
+    let round = (1.0 - PI / 4.0) * 4.0 * 80.0;
+    let b = split(
+        &cube(),
+        TOP,
+        (at(30.0, 0.0, UP), at(30.0, 80.0, UP)),
+        "s",
+        [2400.0, 5600.0],
+    );
+    let step = pull_faces(&b, &[part(&b, "s.left_part")], -10.0, "p").unwrap();
+    for (z, more) in [(UP, -round), (UP - 10.0, round)] {
+        let edge = place(&step, at(30.0, 40.0, z)).0;
+        let out = fillet_edges(&step, &[edge], 2.0, "f").unwrap();
+        assert_valid(&out);
+        assert!((volume(&out) - volume(&step) - more).abs() < 1e-6);
+    }
 }

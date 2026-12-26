@@ -1,4 +1,4 @@
-use std::fmt;
+use std::{collections::BTreeSet, fmt};
 
 /// The name a feature gave a face: `feature.face`. A face can
 /// carry several (see doc/design.md, "History").
@@ -37,6 +37,19 @@ impl FaceName {
             feature: feature.into(),
             face: face.into(),
         }
+    }
+
+    /// Whether it says which part of a split face one is.
+    pub fn is_part(&self) -> bool {
+        self.face == Self::LEFT_PART || self.face == Self::RIGHT_PART
+    }
+
+    /// Whether faces with these names are of the two sides of one split.
+    pub(crate) fn are_split(one: &BTreeSet<FaceName>, other: &BTreeSet<FaceName>) -> bool {
+        one.iter().filter(|name| name.is_part()).any(|name| {
+            let mut others = other.iter().filter(|other| other.is_part());
+            others.any(|other| other.feature == name.feature && other.face != name.face)
+        })
     }
 }
 

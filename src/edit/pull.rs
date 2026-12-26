@@ -17,7 +17,8 @@ use crate::{
 ///
 /// A pulled face keeps its names. So does every other face, and stays apart from a neighbour it was
 /// apart from or comes to lie level with. The wall over an edge goes on in the face beside it where
-/// the two are flush. Elsewhere it is a new face, `<feature>.wall_<i>` over edge `i` of `s`.
+/// the two are flush. Elsewhere it is a new face, `<feature>.wall_<i>` over edge `i` of `s`. Over
+/// the pieces of one edge that the splits of the face beside it made, it is one, over the first.
 pub fn pull_faces(s: &Brep, faces: &[FaceId], distance: f64, feature: &str) -> Result<Brep> {
     super::twins::pull_faces(&Ctx::NONE, s, faces, distance, feature)
 }
@@ -85,7 +86,7 @@ fn of_face(f: FaceId) -> FaceName {
 fn prism(ctx: &Ctx, s: &Brep, f: FaceId, distance: f64, pulled: &[FaceId]) -> Result<Brep> {
     let wall = |c: CoedgeId, normal: Vec3| match goes_on(s, c, normal, distance, pulled) {
         Some(beside) => of_face(beside).face,
-        None => format!("wall_{}", s.coedge(c).edge.index()),
+        None => format!("wall_{}", s.coedge(first_piece(s, c)).edge.index()),
     };
     let mut out = sweep::extrude_face(ctx, s, f, distance, "", wall)?;
     out.rename_faces(|name| match name.face.as_str() {
@@ -93,6 +94,29 @@ fn prism(ctx: &Ctx, s: &Brep, f: FaceId, distance: f64, pulled: &[FaceId]) -> Re
         _ => [name.clone()],
     });
     Ok(out)
+}
+
+/// The first of the pieces of one edge that coedge `c` is of, along its loop, where the faces beside
+/// them are the parts of one that was split there.
+fn first_piece(s: &Brep, c: CoedgeId) -> CoedgeId {
+    let coedges = &s.lp(s.coedge(c).lp).coedges;
+    let beside = |c| Some(&s.face(s.coedge_face(s.partner(c)?)).names);
+    let goes_on = |(before, c): (CoedgeId, CoedgeId)| {
+        let [one, other] = [before, c].map(|c| s.edge(s.coedge(c).edge));
+        let names = beside(before).zip(beside(c));
+        one.curve == other.curve
+            && names.is_some_and(|(one, other)| FaceName::are_split(one, other))
+    };
+    let at = coedges.iter().position(|&x| x == c).expect("in its loop");
+    let back = coedges[..at].iter().rev().chain(coedges[at..].iter().rev());
+    let mut first = c;
+    for &before in back {
+        if !goes_on((before, first)) {
+            break;
+        }
+        first = before;
+    }
+    first
 }
 
 /// The face beside coedge `c` of a plane face, where the wall over that edge is flush with it: it
