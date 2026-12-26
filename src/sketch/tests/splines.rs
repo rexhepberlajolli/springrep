@@ -463,6 +463,25 @@ fn a_spline_goes_on_in_another_curve_with_its_bend() {
 }
 
 #[test]
+fn where_curves_touch_is_found_to_the_end_before_they_are_checked() {
+    // Beside there are places that are nearly as near.
+    let points = [
+        (-138.572_942_932_336_96, 43.146_800_987_981_12),
+        (0.0, 0.0),
+        (-8.014_230_302_887_336, 294.722_897_598_902_14),
+        (116.210_583_574_529_55, 478.089_360_212_767),
+        (399.082_253_353_872_83, 199.644_402_666_218_13),
+    ];
+    let around = circle(0, 150.946_734_300_397_3);
+    let s = sketch(&points, 1, &[fit(&[0, 1, 2, 3, 4]), around]);
+    let touches = s.with(&[Rule::Tangent(C(0), C(1))]);
+    assert!(check(&touches, 1e-6).unwrap());
+    let mut larger = touches.clone();
+    larger.curves[1] = circle(0, 151.0);
+    assert!(!check(&larger, 1e-3).unwrap());
+}
+
+#[test]
 fn a_spline_that_goes_on_in_a_line_is_not_folded_for_that() {
     let hill = vec![(0.0, 0.0), (60.0, 100.0), (200.0, 20.0)];
     let zigzag = vec![
@@ -616,6 +635,14 @@ fn curves_that_can_touch_are_found_to() {
         for (one, other) in out.points.iter().zip(&again.points) {
             assert!(one.dist(*other) < 1e-9, "{out:?} {again:?}");
         }
+        // It is checked where that is, and not when the line is moved away from there.
+        assert!(
+            check(&out, 1e-9).unwrap()
+                && !check(&s.with(&[Rule::Tangent(C(0), C(1))]), 1e-3).unwrap()
+        );
+        let mut beside = out.clone();
+        beside.points[3] = beside.points[3] + v(0.02, 0.02);
+        assert!(!check(&beside, 1e-4).unwrap() && check(&beside, 0.1).unwrap());
     }
     // Also a circle far smaller than the spline is long.
     let s = hill(&[(3.0, 5.3)], &[circle(3, 0.05)]);

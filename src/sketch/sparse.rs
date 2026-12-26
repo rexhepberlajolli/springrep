@@ -17,21 +17,48 @@ pub(super) struct Plan {
     before: Vec<Vec<(usize, usize)>>,
     /// For each place the rows of `J` it is in, and where in them it is.
     rows: Vec<Vec<(usize, usize)>>,
+    /// How many numbers were looked at to make it.
+    pub(super) built: usize,
+}
+
+/// What is in either of two ascending lists, ascending and once.
+fn either(a: &[usize], b: &[usize]) -> Vec<usize> {
+    let mut out = Vec::with_capacity(a.len() + b.len());
+    let (mut a, mut b) = (a.iter().copied().peekable(), b.iter().copied().peekable());
+    while let (Some(&one), Some(&other)) = (a.peek(), b.peek()) {
+        out.push(one.min(other));
+        a.next_if(|_| one <= other);
+        b.next_if(|_| other <= one);
+    }
+    out.extend(a.chain(b));
+    out
 }
 
 impl Plan {
     /// For `n` unknowns, and rows with nonzeros at `rows`.
     pub(super) fn new(n: usize, rows: &[Vec<usize>]) -> Plan {
-        let mut near = vec![Vec::new(); n];
-        for row in rows {
-            for &a in row {
-                near[a].extend(row.iter().copied().filter(|&b| b != a));
-            }
+        let mut of = vec![Vec::new(); n];
+        for (r, row) in rows.iter().enumerate() {
+            row.iter().for_each(|&a| of[a].push(r));
         }
-        for list in &mut near {
+        // Each once, by the last it was found beside.
+        let mut found = vec![usize::MAX; n];
+        let beside = |(a, of): (usize, Vec<usize>)| {
+            found[a] = a;
+            let all = of.into_iter().flat_map(|r| &rows[r]).copied();
+            let mut list: Vec<usize> = all
+                .filter(|&b| {
+                    found[b] != a && {
+                        found[b] = a;
+                        true
+                    }
+                })
+                .collect();
             list.sort_unstable();
-            list.dedup();
-        }
+            list
+        };
+        let mut near: Vec<Vec<usize>> = of.into_iter().enumerate().map(beside).collect();
+        let mut built = rows.iter().map(|row| row.len().pow(2)).sum();
         let mut place = vec![usize::MAX; n];
         let mut below: Vec<Vec<usize>> = Vec::with_capacity(n);
         let mut open: BTreeSet<(usize, usize)> =
@@ -49,10 +76,9 @@ impl Plan {
                 break;
             }
             for &a in &list {
-                let mut all = Vec::with_capacity(near[a].len() + list.len());
-                all.extend(near[a].iter().chain(&list).filter(|&&b| b != a && b != v));
-                all.sort_unstable();
-                all.dedup();
+                built += near[a].len() + list.len();
+                let mut all = either(&near[a], &list);
+                all.retain(|&b| b != a && b != v);
                 open.remove(&(near[a].len(), a));
                 open.insert((all.len(), a));
                 near[a] = all;
@@ -81,6 +107,7 @@ impl Plan {
             place,
             below,
             before,
+            built,
             rows: touching,
         }
     }
@@ -161,6 +188,8 @@ pub(super) struct Reduced {
     pub(super) own: Vec<(usize, Row)>,
     /// What is left of the rows that are sums of others.
     pub(super) spent: Vec<Row>,
+    /// How many multiplications it took.
+    pub(super) cost: usize,
 }
 
 /// Reduces `rows`, looking for their own columns below `n` only. A row in which nothing there is
@@ -176,6 +205,7 @@ pub(super) fn reduce(mut rows: Vec<Row>, n: usize, least: f64) -> Reduced {
     let mut out = Reduced {
         own: Vec::new(),
         spent: Vec::new(),
+        cost: 0,
     };
     let mut open: BTreeSet<(usize, usize)> =
         rows.iter().enumerate().map(|(r, l)| (l.len(), r)).collect();
@@ -200,6 +230,7 @@ pub(super) fn reduce(mut rows: Vec<Row>, n: usize, least: f64) -> Reduced {
                 continue;
             };
             let f = rows[other][at].1 / own;
+            out.cost += rows[other].len() + row.len();
             let mut sum = Row::with_capacity(rows[other].len() + row.len());
             let mut old = rows[other].iter().copied().peekable();
             for &(c, v) in &row {

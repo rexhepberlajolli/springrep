@@ -16,6 +16,7 @@ impl Model<'_> {
         let laws = self.laws(0..self.rules.len());
         self.spend(5000 * laws.len())?;
         let reduced = reduce(laws.iter().map(|(_, l)| slopes(l, x)).collect(), n, NONE);
+        self.spend(reduced.cost)?;
         let motion = reduced.motion(n);
         let redundant = match reduced.spent.is_empty() {
             true => Vec::new(),
@@ -66,7 +67,7 @@ impl Model<'_> {
     /// The rules that add nothing at `x`, where `laws` are all there are and the sketch can move
     /// along `motion`.
     fn redundant(&self, laws: &[Owned], x: &[f64], motion: &[f64]) -> Result<Vec<usize>> {
-        let mut sums = sums(laws, x);
+        let mut sums = sums(&self.work, laws, x)?;
         let mut out = Vec::new();
         for rule in (0..self.rules.len()).rev() {
             // It adds nothing if each of its laws can be had from the others. What is left then

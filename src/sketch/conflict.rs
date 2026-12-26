@@ -2,7 +2,7 @@
 
 use super::{
     laws::Law,
-    model::Model,
+    model::{Model, Work},
     sparse::{Row, reduce},
 };
 use crate::{Result, error::invalid};
@@ -37,7 +37,7 @@ fn past(row: Row, n: usize) -> Row {
 }
 
 /// The sums of slopes at `x` that come to nothing, each by its laws and how often each is in it.
-pub(super) fn sums(laws: &[Owned], x: &[f64]) -> Vec<Row> {
+pub(super) fn sums(work: &Work, laws: &[Owned], x: &[f64]) -> Result<Vec<Row>> {
     // Each row brings a one in a column of its own, so that what is left of one that is a sum of
     // others says of which.
     let named = laws.iter().enumerate().map(|(k, (_, law))| {
@@ -45,8 +45,10 @@ pub(super) fn sums(laws: &[Owned], x: &[f64]) -> Vec<Row> {
         row.push((x.len() + k, 1.0));
         row
     });
-    let spent = reduce(named.collect(), x.len(), NONE).spent;
-    spent.into_iter().map(|row| past(row, x.len())).collect()
+    let reduced = reduce(named.collect(), x.len(), NONE);
+    work.spend(reduced.cost)?;
+    let spent = reduced.spent.into_iter();
+    Ok(spent.map(|row| past(row, x.len())).collect())
 }
 
 /// The sums reduced until each that has a law of `rule` in it has one of its own. Those are first,
@@ -105,7 +107,7 @@ impl Model<'_> {
     fn against(&self, x: &[f64], on: &[usize], rule: usize) -> Result<Vec<usize>> {
         let laws = self.laws(on.iter().copied().chain([rule]));
         self.spend(5000 * laws.len())?;
-        let (own, _) = apart(&sums(&laws, x), &laws, rule);
+        let (own, _) = apart(&sums(&self.work, &laws, x)?, &laws, rule);
         let n = laws.len();
         let pull = |row: &Row| {
             let of_rule = row.iter().filter(|e| e.0 < n);

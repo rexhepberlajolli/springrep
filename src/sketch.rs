@@ -295,6 +295,20 @@ pub(crate) fn solve_in(ctx: &Ctx, sketch: &Sketch) -> Result<Outcome> {
     model.report(sketch, &x).map(Outcome::Solved)
 }
 
+/// Whether every rule of `sketch` is true as it is, to `within`, in mm: how far a point is off a curve, a
+/// length is from its value, or an end is beside the direction it is to have. Nothing is moved, so
+/// this is far less work than [`solve`].
+///
+/// Refuses what [`solve`] refuses.
+pub fn check(sketch: &Sketch, within: f64) -> Result<bool> {
+    check_in(&Ctx::NONE, sketch, within)
+}
+
+/// [`check`], polling `ctx` as it goes.
+pub(crate) fn check_in(ctx: &Ctx, sketch: &Sketch, within: f64) -> Result<bool> {
+    Model::new(ctx, sketch)?.is_true(within)
+}
+
 /// Moves `sketch`, whose rules are true, so that what `pull` holds is as near to the pointer as the
 /// rules allow, and the rest where it was as far as that leaves it. A line whose end is dragged past
 /// the other one turns over, with all that turn over with it. No other curve goes to nothing or

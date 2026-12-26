@@ -15,6 +15,9 @@ use crate::{Error, Result, ctx::Ctx};
 /// be slow is refused, the same one everywhere, and not after a time.
 const MOST_WORK: u64 = 3_000_000_000;
 
+/// How many of those are about as much as one that [`Ctx::spend`] counts.
+const ONE: u64 = 2000;
+
 /// A law that rounding keeps from coming nearer to true is true within this many times [`good`].
 const ROUND: f64 = 100.0;
 
@@ -147,7 +150,7 @@ pub(super) struct Work<'a> {
 
 impl Work<'_> {
     pub(super) fn spend(&self, amount: usize) -> Result<()> {
-        self.ctx.poll()?;
+        self.ctx.spend(1 + amount as u64 / ONE)?;
         match self.left.get().checked_sub(amount as u64) {
             Some(left) => {
                 self.left.set(left);
@@ -265,6 +268,29 @@ impl<'a> Model<'a> {
         self.work.spend(amount)
     }
 
+    /// Whether every rule is true as the sketch came, to `within`. Only where curves touch is no part
+    /// of the sketch, so that is looked for.
+    pub(super) fn is_true(&self, within: f64) -> Result<bool> {
+        let mut x = self.start.clone();
+        for contact in &self.contacts {
+            let mut ties = Ties::new(x.len());
+            for (v, &at) in self.start.iter().enumerate() {
+                if v / 2 != contact.p {
+                    ties.add(&Tie::Known(v, at));
+                }
+            }
+            let laws = self.rules[contact.rule].iter().collect();
+            self.settle(&Net::new(laws, &ties, &x), &mut x, false)?;
+        }
+        for law in self.own.iter().chain(self.rules.iter().flatten()) {
+            self.spend(law.cost())?;
+            if !(law.off(&x) <= within) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// Whether the rule is true at `x`.
     pub(super) fn holds(&self, rule: usize, x: &[f64]) -> bool {
         self.off(rule, x) <= ROUND * good(x)
@@ -288,7 +314,9 @@ impl<'a> Model<'a> {
                     continue;
                 }
                 self.spend(1000 * laws.len() + 50 * x.len())?;
-                if !self.reach(Net::new(laws, &ties, &x), &mut x)? {
+                let net = Net::new(laws, &ties, &x);
+                self.spend(2 * net.plan.built)?;
+                if !self.reach(net, &mut x)? {
                     return Ok(None);
                 }
             }
@@ -623,9 +651,11 @@ impl<'a> Model<'a> {
         self.spend(net.cost() + 50 * x.len())?;
         let kept = kept.iter().map(|&k| self.sizes[k].held(0.0)).collect();
         let (laws, limits) = (net.laws.clone(), net.limits.clone());
+        let new = Net::with(laws, limits, ends, kept, net.ties, x);
+        self.spend(2 * new.plan.built)?;
         Ok(Net {
             aside: net.aside.clone(),
-            ..Net::with(laws, limits, ends, kept, net.ties, x)
+            ..new
         })
     }
 }

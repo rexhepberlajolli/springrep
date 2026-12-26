@@ -1481,6 +1481,23 @@ fn what_means_nothing_is_refused() {
 }
 
 #[test]
+fn a_sketch_is_checked_as_it_is() {
+    let true_to = |s: &Sketch, within| check(s, within).unwrap();
+    let plate = Plate::sized(600.0, 400.0, 30.0);
+    assert!(true_to(&plate, 1e-9));
+    for (point, by) in [(2, v(1e-3, 0.0)), (12, v(0.0, -1e-3))] {
+        let mut s = plate.clone();
+        s.points[point] = s.points[point] + by;
+        assert!(!true_to(&s, 1e-4) && true_to(&s, 1e-2), "{point}");
+    }
+    // An arc has ends on its circle, whatever the rules.
+    let bent = sketch(&[(0.0, 0.0), (50.0, 0.0), (0.0, 50.1)], 0, &[arc(0, 1, 2)]);
+    assert!(!true_to(&bent, 1e-3) && true_to(&bent, 0.1));
+    let nothing = sketch(&[(0.0, 0.0), (0.0, 0.0)], 0, &[line(0, 1)]);
+    assert!(check(&nothing, 1.0).is_err());
+}
+
+#[test]
 fn a_sketch_made_to_be_slow_is_refused() {
     // Many points, each as far from every other: true of three of them.
     let points: Vec<(f64, f64)> = (0..120)
