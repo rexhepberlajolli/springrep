@@ -2,7 +2,7 @@
 
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
-use super::{Curve, laws::point, model::Work};
+use super::{Curve, LIMIT, laws::point, model::Work};
 use crate::{
     Result,
     error::invalid,
@@ -10,6 +10,9 @@ use crate::{
     math::{Vec2, Vec3},
     numeric::{solve_banded, solve_cyclic},
 };
+
+/// The farthest a point of a spline goes in a step along either axis, in mm. Nothing ends that far off.
+const FAR: f64 = 10.0 * LIMIT;
 
 /// The curve that points at these places make, if they make one.
 type Made = (Vec<Vec2>, Option<Rc<BSpline>>);
@@ -88,14 +91,20 @@ impl Spline {
         }
     }
 
-    /// [`Spline::curve`] for the numbers `x`, or none where the points make no curve.
+    /// [`Spline::curve`] for the numbers `x`, or none where the points make no curve, or where a step
+    /// went so far that no place on it could be found.
     pub(super) fn made(&self, x: &[f64]) -> Option<Rc<BSpline>> {
         let points: Vec<Vec2> = self.points.iter().map(|&p| point(x, p)).collect();
         let mut last = self.last.borrow_mut();
         if let Some(found) = last.iter().find(|made| made.0 == points) {
             return found.1.clone();
         }
-        let curve = self.curve(|p| point(x, p)).ok().map(Rc::new);
+        let is_near = |p: &Vec2| p.x.abs().max(p.y.abs()) <= FAR;
+        let curve = points
+            .iter()
+            .all(is_near)
+            .then(|| self.curve(|p| point(x, p)));
+        let curve = curve.and_then(Result::ok).map(Rc::new);
         // One for where a step starts, and one for where it ends.
         last.truncate(1);
         last.push_front((points, curve.clone()));

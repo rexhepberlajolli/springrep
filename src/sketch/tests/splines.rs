@@ -891,3 +891,26 @@ fn splines_that_mean_nothing_are_refused() {
         assert!(drag(&s, &pull).is_err(), "{pull:?}");
     }
 }
+
+#[test]
+fn a_step_that_throws_a_spline_far_off_does_not_take_for_ever() {
+    // Two of the points that pull at a closed spline are to be one, which it cannot be then.
+    let points = [
+        (-88.39458273505669, 312.6364921551386),
+        (147.9657214820743, 216.37584760396166),
+        (-162.2811572180603, -18.09862672859008),
+        (185.28525244342657, 60.923483968196734),
+        (147.9657214820743, 216.37584760396166),
+        (-168.64758543473587, -300.3830419291283),
+        (-47.247951738834175, -144.72564657396188),
+        (-162.2811572180603, -18.09862672859008),
+    ];
+    let s = sketch(&points, 0, &[control(&[0, 1, 2, 0]), fit(&[3, 4, 5, 6, 7])]);
+    let s = s.with(&[
+        Rule::Coincident(P(7), P(2)),
+        Rule::Coincident(P(4), P(1)),
+        Rule::Tangent(C(0), C(1)),
+        Rule::Coincident(P(7), P(4)),
+    ]);
+    assert_eq!(conflicts(&s), [[0, 1, 3]]);
+}
