@@ -75,6 +75,10 @@ pub(super) struct Law {
 /// What a point can be past the end of a spline, in mm, and count as on it.
 const PAST: f64 = 1e-9;
 
+/// How far a law is from true at most, in mm, where it counts as true whatever rounding did to a sketch
+/// that was saved.
+const TRUE: f64 = 1e-5;
+
 /// A law so simple that numbers become one, or are known.
 pub(super) enum Tie {
     Same(Var, Var),
@@ -643,30 +647,54 @@ impl<'a> Laws<'a> {
         }
     }
 
-    /// A point on both curves, as each of them names it. Where there are more, as between two curves
-    /// that share both ends, the next rule of the same kind about the same two is about the next.
-    fn shared(&self, rule: &Rule, a: Item, b: Item) -> Option<Span> {
-        let (Item::Curve(a), Item::Curve(b)) = (a, b) else {
+    /// The point that a rule of two curves is about, where they share one, as each of them names it.
+    pub(super) fn shared(&self, rule: &Rule, a: Item, b: Item) -> Option<Span> {
+        if let Rule::Curvature(..) = rule {
+            return self.ends_of(rule, a, b).map(|[(p, _), (q, _)]| (p, q));
+        }
+        let (Item::Curve(j), Item::Curve(k)) = (a, b) else {
             return None;
         };
-        self.one_of(rule, (a, &self.on[a]), (b, &self.on[b]))
+        let (of_a, of_b) = (self.thing(a).ok()?, self.thing(b).ok()?);
+        let law = |(p, q)| aligned(&self.start, (&of_a, p), (&of_b, q), None);
+        self.one_of(rule, (j, &self.on[j]), (k, &self.on[k]), &|both| {
+            Vec::from_iter(law(both))
+        })
     }
 
-    /// [`Laws::shared`] of these points on two curves.
-    fn one_of(&self, rule: &Rule, a: (usize, &[usize]), b: (usize, &[usize])) -> Option<Span> {
+    /// The one of these points on two curves that a rule is about, as each of them names it. Where there
+    /// are more, as between two curves that share both ends, it is the one at which its laws are nearest
+    /// to true, and the next rule of the same kind about the same two is about the next nearest.
+    fn one_of(
+        &self,
+        rule: &Rule,
+        a: (usize, &[usize]),
+        b: (usize, &[usize]),
+        laws: &dyn Fn(Span) -> Vec<Law>,
+    ) -> Option<Span> {
         // In one order, whichever the rule names first.
-        if a.0 > b.0 {
-            return self.one_of(rule, b, a).map(|(q, p)| (p, q));
-        }
-        let (on_a, on_b) = (a.1, b.1);
+        let is_turned = a.0 > b.0;
+        let (on, others) = if is_turned { (b.1, a.1) } else { (a.1, b.1) };
         let mut both: Vec<Span> = Vec::new();
-        for &p in on_a {
+        for &p in on {
             let same = |q: &&usize| self.first[**q] == self.first[p];
-            if let Some(&q) = on_b.iter().find(same)
+            if let Some(&q) = others.iter().find(same)
                 && !both.iter().any(|s| self.first[s.0] == self.first[p])
             {
                 both.push((p, q));
             }
+        }
+        if is_turned {
+            both.iter_mut().for_each(|(p, q)| std::mem::swap(p, q));
+        }
+        if both.len() > 1 {
+            // Those at which it is true keep their order, whatever rounding makes of that.
+            let off = |span: &Span| {
+                laws(*span)
+                    .iter()
+                    .fold(TRUE, |m, l| l.off(&self.start).max(m))
+            };
+            both.sort_by(|a, b| off(a).total_cmp(&off(b)));
         }
         let kind = std::mem::discriminant(rule);
         let before = (self.sketch.rules.iter())
@@ -843,7 +871,11 @@ impl<'a> Laws<'a> {
                         .collect()
                 }
             },
-            Rule::Curvature(a, b) => self.curvature(rule, a, b).map_or_else(refuse, Ok)?,
+            Rule::Curvature(a, b) => {
+                let ends = self.ends_of(rule, a, b);
+                let laws = ends.and_then(|ends| self.curvature(a, b, ends));
+                laws.map_or_else(refuse, Ok)?
+            }
             Rule::Equal(..) => match (of(0)?, of(1)?) {
                 (Line(a), Line(b)) => {
                     let parts = vec![
@@ -958,14 +990,19 @@ impl<'a> Laws<'a> {
             (_, spline) => spline.as_ref()?.ends(),
         };
         let (of_a, of_b) = (ends(j)?, ends(k)?);
-        let (p, q) = self.one_of(rule, (j, &[of_a.0, of_a.1]), (k, &[of_b.0, of_b.1]))?;
+        let laws = |(p, q)| {
+            let laws = self.curvature(a, b, [(p, of_a), (q, of_b)]);
+            laws.unwrap_or_default()
+        };
+        let on = [[of_a.0, of_a.1], [of_b.0, of_b.1]];
+        let (p, q) = self.one_of(rule, (j, &on[0]), (k, &on[1]), &laws)?;
         Some([(p, of_a), (q, of_b)])
     }
 
-    /// The laws that two curves go on in each other at an end they share: in the same direction, and
-    /// with the same bend.
-    fn curvature(&self, rule: &Rule, a: Item, b: Item) -> Option<Vec<Law>> {
-        let [(p, of_a), (q, of_b)] = self.ends_of(rule, a, b)?;
+    /// The laws that two curves go on in each other at these ends: in the same direction, and with the
+    /// same bend.
+    fn curvature(&self, a: Item, b: Item, ends: [(usize, Span); 2]) -> Option<Vec<Law>> {
+        let [(p, of_a), (q, of_b)] = ends;
         let (a, b) = (self.thing(a).ok()?, self.thing(b).ok()?);
         // Whether it starts there, 1, or stops there, -1.
         let leaves = |end, (from, _): Span| if end == from { 1.0 } else { -1.0 };

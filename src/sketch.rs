@@ -25,6 +25,7 @@ mod spline;
 use std::f64::consts::TAU;
 
 use crate::{Result, ctx::Ctx, error::invalid, math::Vec2, profile::Segment};
+use laws::Laws;
 use model::Model;
 use spline::Spline;
 
@@ -116,8 +117,9 @@ pub enum Rule {
     /// Two lines on one line.
     Collinear(Item, Item),
     /// Two curves, not both lines. When a point is on both, as an end they share, they touch there,
-    /// and else somewhere. Where they share more points, as two curves that make a loop, each more
-    /// of these rules about the same two is about the next one.
+    /// and else somewhere. Where they share more points, as two curves that make a loop, it is the one
+    /// where they are nearest to that, and each more of these rules about the same two is about the
+    /// next nearest: [`Sketch::shared`].
     Tangent(Item, Item),
     /// Two curves, at least one a spline, that go on in each other at an end they share, in one
     /// direction and with one bend. Where they share both ends it is as with [`Rule::Tangent`].
@@ -226,6 +228,18 @@ pub enum Pull {
 }
 
 impl Sketch {
+    /// The point that the rule numbered `rule` is about when it is a [`Rule::Tangent`] or a
+    /// [`Rule::Curvature`] of two curves that share one, as the first of them names it.
+    pub fn shared(&self, rule: usize) -> Result<Option<usize>> {
+        let (Some(rule), laws) = (self.rules.get(rule), Laws::new(self)?) else {
+            return invalid(format!("there is no rule {rule}"));
+        };
+        Ok(match *rule {
+            Rule::Tangent(a, b) | Rule::Curvature(a, b) => laws.shared(rule, a, b).map(|s| s.0),
+            _ => None,
+        })
+    }
+
     /// The curve numbered `curve` as it is in a profile: exactly the one the rules are about.
     pub fn segment(&self, curve: usize) -> Result<Segment> {
         let Some(of) = self.curves.get(curve) else {

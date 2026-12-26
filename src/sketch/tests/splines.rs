@@ -395,23 +395,39 @@ fn a_spline_is_tangent_at_a_point_on_both() {
 }
 
 #[test]
-fn each_tangent_rule_is_about_the_next_end_two_curves_share() {
+fn a_rule_of_two_curves_that_share_both_ends_is_about_the_one_where_it_is_true() {
     let points = [(0.0, 0.0), (10.0, 40.0), (70.0, 55.0), (100.0, 0.0)];
-    let s = sketch(&points, 0, &[fit(&[0, 1, 2, 3]), arc(4, 0, 3)]);
-    let mut s = s.with(&[Rule::Tangent(C(0), C(1))]);
-    s.points.push(v(50.0, -20.0));
-    s.curves[1] = arc(4, 3, 0);
     let turns = |s: &Sketch| {
         let turn = |a: f64, b: f64| look(s, 0, a).1.cross(look(s, 1, b).1).abs();
         [turn(0.0, 1.0), turn(1.0, 0.0)]
     };
-    let one = turns(&solved(&s).sketch);
-    assert!(one[0] < 1e-9 && one[1] > 0.1, "{one:?}");
-    s.rules.push(Rule::Tangent(C(1), C(0)));
-    let both = turns(&solved(&s).sketch);
-    assert!(both[0] < 1e-9 && both[1] < 1e-9, "{both:?}");
-    s.rules.push(Rule::Tangent(C(0), C(1)));
-    assert_eq!(solved(&s).redundant, [2]);
+    for rule in [Rule::Tangent, Rule::Curvature] {
+        for (one, other) in [(3, 0), (0, 3)] {
+            // They share one end, and go on in each other there. Then they get to share the other one.
+            let mut s = sketch(&points, 0, &[fit(&[0, 1, 2, 3])]);
+            s.points.extend([v(50.0, -20.0), s.points[other]]);
+            s.curves
+                .push(if one == 3 { arc(4, 3, 5) } else { arc(4, 5, 0) });
+            let s = solved(&s.with(&[rule(C(0), C(1))])).sketch;
+            let mut s = solved(&s.with(&[Rule::Coincident(P(5), P(other))])).sketch;
+            assert_eq!(s.shared(0), Ok(Some(one)));
+            let there = usize::from(one == 3);
+            let both = turns(&s);
+            assert!(both[there] < 1e-9 && both[1 - there] > 1e-3, "{both:?}");
+            // One more of them is about the other end.
+            s.rules.push(rule(C(1), C(0)));
+            assert_eq!(s.shared(2), Ok(Some(5)));
+            if matches!(s.rules[2], Rule::Curvature(..)) {
+                // An arc has one bend, and this spline does not get to that at both of its ends.
+                continue;
+            }
+            let out = solved(&s).sketch;
+            let both = turns(&out);
+            assert!(both[0] < 1e-9 && both[1] < 1e-9, "{both:?}");
+            s.rules.push(rule(C(0), C(1)));
+            assert_eq!(solved(&s).redundant, [3]);
+        }
+    }
 }
 
 #[test]
