@@ -16,7 +16,8 @@ pub(crate) mod twins;
 
 pub(crate) use sample::edge_length_in;
 pub use sample::{
-    edge_length, extent, face_extent, face_samples, face_uv_bounds, solid_area, solid_bbox,
+    edge_length, extent, face_extent, face_samples, face_uv_bounds, length_to, param_at_length,
+    solid_area, solid_bbox,
 };
 pub use section::{SectionEdge, section, section_area, section_curves};
 pub use slice::{SliceCurve, slice, slices};

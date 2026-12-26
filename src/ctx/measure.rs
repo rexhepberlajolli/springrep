@@ -111,6 +111,18 @@ pub fn edge_length(ctx: &Ctx, b: &Brep, e: EdgeId) -> Result<f64> {
     ctx.finish(Ok(crate::measure::edge_length(b, e)))
 }
 
+/// [`crate::measure::length_to`], under `ctx`.
+pub fn length_to(ctx: &Ctx, b: &Brep, e: EdgeId, t: f64) -> Result<f64> {
+    ctx.poll()?;
+    ctx.finish(Ok(crate::measure::length_to(b, e, t)))
+}
+
+/// [`crate::measure::param_at_length`], under `ctx`.
+pub fn param_at_length(ctx: &Ctx, b: &Brep, e: EdgeId, length: f64) -> Result<f64> {
+    ctx.poll()?;
+    ctx.finish(Ok(crate::measure::param_at_length(b, e, length)))
+}
+
 /// [`crate::measure::face_uv_bounds`], under `ctx`.
 pub fn face_uv_bounds(ctx: &Ctx, b: &Brep, f: FaceId) -> Result<(Vec2, Vec2)> {
     ctx.poll()?;

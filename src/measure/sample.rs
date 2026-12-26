@@ -6,9 +6,9 @@ use crate::{
     Result,
     boolean::face_domain,
     ctx::Ctx,
-    geom::Surface,
+    geom::{Curve, Surface},
     math::{Aabb, Point3, Vec2, Vec3},
-    numeric::integrate_in,
+    numeric::{bisect, integrate_in},
     topo::{Brep, EdgeId, FaceId, SolidId},
 };
 
@@ -19,12 +19,37 @@ pub fn edge_length(b: &Brep, e: EdgeId) -> f64 {
 
 /// [`edge_length`], polling `ctx` as it goes.
 pub(crate) fn edge_length_in(ctx: &Ctx, b: &Brep, e: EdgeId) -> Result<f64> {
-    ctx.poll()?;
+    length_over(ctx, b, e, b.edge(e).range)
+}
+
+/// How far the point at parameter `t` of edge `e`, held to its range, is from its start, along it.
+pub fn length_to(b: &Brep, e: EdgeId, t: f64) -> f64 {
+    let (t0, t1) = b.edge(e).range;
+    let range = (t0, t.clamp(t0, t1));
+    length_over(&Ctx::NONE, b, e, range).expect("a context never canceled")
+}
+
+/// The parameter of the point of edge `e` that is `length` from its start along it, held to its
+/// range: the inverse of [`length_to`].
+pub fn param_at_length(b: &Brep, e: EdgeId, length: f64) -> f64 {
     let edge = b.edge(e);
-    let Some(c) = &edge.curve else {
+    let (t0, t1) = edge.range;
+    let whole = edge_length(b, e);
+    if length <= 0.0 || length >= whole {
+        return if length > 0.0 { t1 } else { t0 };
+    }
+    match &edge.curve {
+        // At one speed all along.
+        Some(Curve::Line(_) | Curve::Circle(_)) => t0 + (t1 - t0) * (length / whole),
+        _ => bisect(&mut |t| length_to(b, e, t) - length, t0, t1),
+    }
+}
+
+fn length_over(ctx: &Ctx, b: &Brep, e: EdgeId, (t0, t1): (f64, f64)) -> Result<f64> {
+    ctx.poll()?;
+    let Some(c) = &b.edge(e).curve else {
         return Ok(0.0);
     };
-    let (t0, t1) = edge.range;
     let mut cuts = vec![t0];
     cuts.extend(c.breakpoints(t0.min(t1), t0.max(t1)));
     cuts.push(t1);
