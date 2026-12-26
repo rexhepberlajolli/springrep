@@ -284,7 +284,8 @@ impl<'a> Model<'a> {
         }
         for law in self.own.iter().chain(self.rules.iter().flatten()) {
             self.spend(law.cost())?;
-            if !(law.off(&x) <= within) {
+            let off = law.off(&x);
+            if off.is_nan() || off > within {
                 return Ok(false);
             }
         }

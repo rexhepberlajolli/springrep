@@ -3246,10 +3246,10 @@ fn hulls_apart(a: &[Point3], b: &[Point3], facing: Vec3, gap: f64) -> bool {
         let step = w - v;
         let along = -v.dot(step) / step.dot(step);
         // Not a number where the hulls' nearest points are already found.
-        if !(along > 1e-9) || v.norm() <= gap {
+        if along.is_nan() || along <= 1e-9 || v.norm() <= gap {
             return false;
         }
-        v = v + step * along.min(1.0);
+        v += step * along.min(1.0);
     }
     false
 }
