@@ -7455,10 +7455,10 @@ fn kink_between(
         |pk: &Picked, other: &Picked| pk.faces.into_iter().find(|f| !other.faces.contains(f));
     let (wa, wb) = (wall(a, b)?, wall(b, a)?);
     body.coedge_ids()
+        .filter(|&c| body.coedge_start(c) == v)
         .filter(|&c| {
             let faces = [Some(body.coedge_face(c)), run::across(body, c)];
-            body.coedge_start(c) == v
-                && (faces == [Some(wa), Some(wb)] || faces == [Some(wb), Some(wa)])
+            faces == [Some(wa), Some(wb)] || faces == [Some(wb), Some(wa)]
         })
         .find_map(|c| run::bend(body, c, size).map(|convex| (convex, body.coedge(c).edge)))
 }

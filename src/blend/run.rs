@@ -204,8 +204,8 @@ fn past_contact(s: &Section, o: &Outline, k: usize, q: Point3) -> f64 {
 /// The other coedge of `c`'s edge.
 fn partner(body: &Brep, c: CoedgeId) -> Option<CoedgeId> {
     let e = body.coedge(c).edge;
-    body.coedge_ids()
-        .find(|&o| o != c && body.coedge(o).edge == e)
+    let uses = body.edge_uses(e).iter().copied();
+    uses.filter(|&o| o != c).min()
 }
 
 /// The face across the edge of coedge `c` from `c`'s own.
