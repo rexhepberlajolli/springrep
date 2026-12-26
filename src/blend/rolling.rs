@@ -8054,6 +8054,14 @@ fn rolled(
                     <= tol::LINEAR
             });
             if still {
+                // The section where the blend dies out is a point, so no contact is at rest beside it.
+                // A ball as large as the rounds it ends between has one that is, and no such section:
+                // the face would be left open there.
+                let (a, b) = (segments[j].a, segments[j].b);
+                let mut ends = roll.vanish.iter().flatten();
+                if ends.any(|end| close(end.s, a) || close(end.s, b)) {
+                    return unsupported("whose ball only turns where its faces become tangent");
+                }
                 poles[j][k] = true;
                 continue;
             }
