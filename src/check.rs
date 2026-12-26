@@ -3372,6 +3372,10 @@ fn patches_apart(
     if hulls_apart(&ha, &hb, (c11 - c00).cross(c10 - c01), gap) {
         return true;
     }
+    // Two that small, that close, meet as far as anyone can tell. Halving on would never end.
+    if ba.diagonal().max(bb.diagonal()) < gap {
+        return false;
+    }
     if ba.diagonal() > bb.diagonal() {
         return a
             .halves(true)
@@ -7071,9 +7075,9 @@ mod tests {
 
 #[cfg(test)]
 mod apart_tests {
-    use super::{clearly_apart, hulls_apart};
+    use super::{APART_TESTS, clearly_apart, hulls_apart, patches_apart};
     use crate::{
-        geom::{Curve, Line, NurbsCurve, Surface},
+        geom::{Bezier, Curve, Line, NurbsCurve, Surface},
         loft::{Section, loft},
         math::{Frame, Vec2, Vec3},
         profile::Profile,
@@ -7125,6 +7129,21 @@ mod apart_tests {
             ));
         }
         assert!(clear > 0);
+    }
+
+    /// Each halving is a call in a call, and a browser has room for some hundreds of those.
+    #[test]
+    fn a_line_through_a_patch_is_not_halved_without_end() {
+        let piece = |cols: usize, points: &[[f64; 3]]| {
+            let net = points.iter().map(|&[x, y, z]| [x, y, z, 1.0]).collect();
+            Bezier::from_net(Vec2::ZERO, Vec2::new(1.0, 1.0), 2, cols, net)
+        };
+        let line = piece(1, &[[3.1, 4.3, -5.0], [3.1, 4.3, 5.0]]);
+        let patch = [[0., 0., 0.], [0., 9., 0.], [9., 0., 0.], [9., 9., 0.]];
+        let patch = piece(2, &patch);
+        let mut left = APART_TESTS;
+        assert!(!patches_apart(&line, &patch, None, 1e-6, &mut left));
+        assert!(APART_TESTS - left < 150, "{left}");
     }
 
     /// A span's Bézier form is the curve itself, weights and all.
