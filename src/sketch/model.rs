@@ -19,8 +19,9 @@ const MOST_WORK: u64 = 3_000_000_000;
 const ROUND: f64 = 100.0;
 
 /// How strongly a step stays where it is, against 1 for the laws: enough to choose the shortest of
-/// the steps that make them true.
-const STAY: f64 = 1e-7;
+/// the steps that make them true. With ten times as much a rounded plate that gets a hundred times as
+/// high rather loses its round corners than to go all that way.
+const STAY: f64 = 1e-8;
 
 /// How strongly a size that would be crushed stays what it is: far below the laws, but at least
 /// this many times as strongly as a step stays where it is, or it would be the cheapest to change.
@@ -43,6 +44,13 @@ const MOST_ROUND: usize = 30;
 
 /// The length of a line, in mm, that is as far from nothing as a spline of even speed.
 const EVEN: f64 = 2.0;
+
+/// How far a line turns in one step, as a tangent, when it swings about: then a polygon can end up
+/// going twice round. What goes less far does not, and [`LEAST_PART`] is the least of the way that is
+/// tried for that, and [`MOST_PARTS`] in how many tries it has to get there.
+const SWING: f64 = 0.1;
+const LEAST_PART: f64 = 0.1;
+const MOST_PARTS: usize = 24;
 
 /// The most steps towards one set of laws.
 const MOST_STEPS: usize = 100;
@@ -255,7 +263,7 @@ impl<'a> Model<'a> {
                     continue;
                 }
                 self.spend(1000 * laws.len() + 50 * x.len())?;
-                if !self.relax(&Net::new(laws, &ties, &x), &mut x)? {
+                if !self.reach(Net::new(laws, &ties, &x), &mut x)? {
                     return Ok(None);
                 }
             }
@@ -267,7 +275,14 @@ impl<'a> Model<'a> {
             contact.find(&self.work, &mut x, 0)?;
         }
         let sound = within(&x) && self.sizes.iter().all(|s| s.left(&x, &x) > NOTHING);
-        Ok(sound.then_some(x))
+        // From a centre to a point on no rim yet there can be no direction either.
+        let mut ways = on
+            .iter()
+            .flat_map(|&r| &self.rules[r])
+            .flat_map(|l| l.ways());
+        let aimed =
+            ways.all(|way| !matches!(way, Way::Span(s) if vector(&x, *s).norm() <= NOTHING));
+        Ok((sound && aimed).then_some(x))
     }
 
     /// The numbers that are one or known by the rules `on`, and the laws that say more than that.
@@ -319,9 +334,45 @@ impl<'a> Model<'a> {
         sizes.iter().copied().filter(fails).collect()
     }
 
-    /// Moves `x` to where the laws of `net` are true, and says whether it got there. What has to turn
-    /// for that goes round first, unless that leads nowhere.
-    pub(super) fn relax(&self, net: &Net, x: &mut Vec<f64>) -> Result<bool> {
+    /// Moves `x` to where the laws of `net` are true, and says whether it got there. When a line swings
+    /// about on the way or a size loses more than nine tenths, it goes a part of the way at a time, if
+    /// it gets there like that.
+    fn reach(&self, mut net: Net, x: &mut Vec<f64>) -> Result<bool> {
+        let sizes = self.sizes_in(&net);
+        let (mut at, mut part, mut first) = (x.clone(), 1.0, None);
+        for tries in 0..MOST_PARTS {
+            net.aside = Vec::new();
+            net.aside = net.read(&at).0.iter().map(|g| g * (1.0 - part)).collect();
+            let mut next = at.clone();
+            let turned = self.relax(&net, &mut next)?;
+            let tenth = |_, had| 0.1 * had;
+            if turned.is_some_and(|turn| turn <= SWING)
+                && self.crushed(&sizes, &at, &next, tenth).is_empty()
+            {
+                at = next;
+                if part == 1.0 {
+                    *x = at;
+                    return Ok(true);
+                }
+                part = f64::min(2.0 * part, 1.0);
+                continue;
+            }
+            if tries == 0 {
+                first = turned.map(|_| next);
+            }
+            part *= 0.5;
+            if part < LEAST_PART {
+                break;
+            }
+        }
+        let there = first.is_some();
+        *x = first.unwrap_or(at);
+        Ok(there)
+    }
+
+    /// Moves `x` to where the laws of `net` are true, and says how far a line turned at most in one step
+    /// if it got there. What has to turn for that goes round first, unless that leads nowhere.
+    pub(super) fn relax(&self, net: &Net, x: &mut Vec<f64>) -> Result<Option<f64>> {
         let start = x.clone();
         if let Some(there) = self.settle(net, x, true)? {
             return Ok(there);
@@ -329,8 +380,8 @@ impl<'a> Model<'a> {
         let (mut firm, mut kept) = (None::<Net>, Vec::new());
         while let Some(lost) = self.go_round(firm.as_ref().unwrap_or(net), x, &kept)? {
             if lost.is_empty() {
-                if self.settle(net, x, false)? == Some(true) {
-                    return Ok(true);
+                if let Some(there @ Some(_)) = self.settle(net, x, false)? {
+                    return Ok(there);
                 }
                 break;
             }
@@ -339,14 +390,20 @@ impl<'a> Model<'a> {
             firm = Some(self.firmer(net, Vec::new(), &kept, x)?);
         }
         *x = start;
-        Ok(self.settle(net, x, false)? == Some(true))
+        Ok(self.settle(net, x, false)?.flatten())
     }
 
     /// Moves `x` by the shortest steps to where the laws of `net` are true (Levenberg and
-    /// Marquardt's damped least squares), and says whether it got there. A size that would lose more
-    /// than nine tenths on the way is kept in a second try, as far as the laws leave a choice.
+    /// Marquardt's damped least squares), and says as [`Model::relax`] whether it got there. A size
+    /// that would lose more than nine tenths on the way is kept in a second try, as far as the laws
+    /// leave a choice.
     /// With `straight` it gives nothing, and leaves `x`, when the first step would turn a line.
-    fn settle<'l>(&self, net: &Net<'l>, x: &mut Vec<f64>, straight: bool) -> Result<Option<bool>> {
+    fn settle<'l>(
+        &self,
+        net: &Net<'l>,
+        x: &mut Vec<f64>,
+        straight: bool,
+    ) -> Result<Option<Option<f64>>> {
         let enough = good(x);
         let (mut gaps, mut rows) = net.read(x);
         let (mut damping, mut slow) = (STAY, 0);
@@ -354,6 +411,7 @@ impl<'a> Model<'a> {
         let tenth = |k: usize, _| 0.1 * self.sizes[k].left(&start, &start);
         let sizes = self.sizes_in(net);
         let (mut firm, mut kept, mut stuck) = (None::<Net>, Vec::new(), false);
+        let mut turned: f64 = 0.0;
         for done in 0..=MOST_STEPS {
             let most = gaps.iter().fold(0.0, |m: f64, g| m.max(g.abs()));
             let net = firm.as_ref().unwrap_or(net);
@@ -364,7 +422,7 @@ impl<'a> Model<'a> {
                 let new: Vec<_> = new.filter_map(at_the_end).collect();
                 if new.is_empty() {
                     let kept = net.limits.iter().all(|l| l.off(x) == 0.0);
-                    return Ok(Some(kept && most <= ROUND * enough));
+                    return Ok(Some((kept && most <= ROUND * enough).then_some(turned)));
                 }
                 // From the start again, with what went past the end of a spline held there.
                 let ends = net.ends.iter().cloned().chain(new).collect();
@@ -372,6 +430,7 @@ impl<'a> Model<'a> {
                 x.copy_from_slice(&start);
                 (gaps, rows) = new.read(x);
                 (damping, slow, stuck, firm) = (STAY, 0, false, Some(new));
+                turned = 0.0;
                 continue;
             }
             self.spend(net.cost() + 20 * x.len())?;
@@ -389,6 +448,7 @@ impl<'a> Model<'a> {
                 x.copy_from_slice(&start);
                 (gaps, rows) = new.read(x);
                 (damping, slow, firm) = (STAY, 0, Some(new));
+                turned = 0.0;
                 continue;
             }
             let (new_gaps, new_rows) = net.read(&y);
@@ -401,6 +461,7 @@ impl<'a> Model<'a> {
                     r if r > 0.25 => damping,
                     _ => (damping * 4.0).max(1e-4),
                 };
+                turned = turned.max(self.turn(&sizes, x, &y));
                 (*x, gaps, rows) = (y, new_gaps, new_rows);
                 slow = if new > 0.99 * old { slow + 1 } else { 0 };
             } else {
@@ -408,7 +469,7 @@ impl<'a> Model<'a> {
             }
             stuck = damping > 1e6 || slow > 5 || (most <= ROUND * enough && damping > 1e-3);
         }
-        Ok(Some(false))
+        Ok(Some(None))
     }
 
     /// Moves `x` towards where the laws of `net` are true for as long as a step turns a line. Gives the
@@ -508,14 +569,11 @@ impl<'a> Model<'a> {
     ) -> Result<Net<'l>> {
         self.spend(net.cost() + 50 * x.len())?;
         let kept = kept.iter().map(|&k| self.sizes[k].held(0.0)).collect();
-        Ok(Net::with(
-            net.laws.clone(),
-            net.limits.clone(),
-            ends,
-            kept,
-            net.ties,
-            x,
-        ))
+        let (laws, limits) = (net.laws.clone(), net.limits.clone());
+        Ok(Net {
+            aside: net.aside.clone(),
+            ..Net::with(laws, limits, ends, kept, net.ties, x)
+        })
     }
 }
 
@@ -639,6 +697,8 @@ pub(super) struct Net<'l> {
     ends: Vec<End<'l>>,
     /// Laws whose measure stays what it is where the others leave a choice.
     kept: Vec<Law>,
+    /// How far each of `laws` is to be from true, where that is not nothing.
+    aside: Vec<f64>,
     ties: &'l Ties,
     /// Where in the plan each number of the sketch is, and `usize::MAX` for one that stays.
     place: Vec<usize>,
@@ -696,6 +756,7 @@ impl<'l> Net<'l> {
             limits,
             ends,
             kept,
+            aside: Vec::new(),
             ties,
             place,
             weight,
@@ -728,7 +789,10 @@ impl<'l> Net<'l> {
         };
         let laws = self.laws.iter().copied();
         let laws = laws.chain(self.ends.iter().map(|e| &e.1));
-        let (gaps, mut rows): (_, Vec<Row>) = laws.map(read).unzip();
+        let (mut gaps, mut rows): (Vec<f64>, Vec<Row>) = laws.map(read).unzip();
+        for (gap, aside) in gaps.iter_mut().zip(&self.aside) {
+            *gap -= aside;
+        }
         rows.extend(self.kept.iter().map(|law| read(law).1));
         (gaps, rows)
     }

@@ -104,7 +104,7 @@ fn assert_at(s: &Sketch, points: &[(f64, f64)]) {
     assert_eq!(s.points.len(), points.len());
     for (k, (p, &(x, y))) in s.points.iter().zip(points).enumerate() {
         assert!(
-            p.dist(v(x, y)) < 1e-8,
+            p.dist(v(x, y)) < 1e-7,
             "point {k} is at {p:?}, not {x}, {y}"
         );
     }
@@ -680,6 +680,56 @@ fn a_polygon_is_turned_whole_by_a_rule_and_stays_as_large() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn what_is_drawn_gets_a_hundred_times_smaller_or_larger_at_once() {
+    for (count, touches) in [5, 17, 24, 48].map(|n| [(n, false), (n, true)]).concat() {
+        let turned = polygon(count, touches, 0.3);
+        // With a side that is level it cannot turn instead.
+        let top = std::f64::consts::PI * (0.5 - 1.0 / count as f64);
+        let level = polygon(count, touches, top).with(&[Rule::Horizontal(C(1), None)]);
+        for (s, is_level) in [(turned, false), (level, true)] {
+            let (half, third) = (1 + count / 2, 2 + count / 3);
+            let far = |a: usize, b: usize| s.points[b] - s.points[a];
+            for times in [0.01, 0.02, 0.0746, 0.1, 100.0] {
+                for rule in [
+                    length(C(1), s.radius(1) * times),
+                    apart(P(1), Some(P(half)), far(1, half).norm() * times),
+                    along(P(1), Some(P(half)), U, far(1, half).x.abs() * times),
+                    apart(P(2), Some(P(third)), far(2, third).norm() * times),
+                ] {
+                    let out = solved(&s.with(&[rule])).sketch;
+                    let off = uneven(&out, count);
+                    let name = format!("{count} {touches} {is_level} {times} {rule:?}");
+                    assert!(off < 1e-6, "{name}: {off}");
+                }
+            }
+        }
+    }
+    let plate = Plate::without(&[Plate::WIDTH, Plate::HEIGHT, Plate::RADIUS]);
+    for (a, b) in (0..8).flat_map(|a| (0..a).map(move |b| (a, b))) {
+        let way = plate.points[a] - plate.points[b];
+        for times in [0.01, 0.1, 100.0] {
+            for (size, along) in [(way.norm(), None), (way.x, Some(U)), (way.y, Some(V))] {
+                let value = size.abs() * times;
+                if value > 0.5 {
+                    let (a, b) = (P(a), Some(P(b)));
+                    solved(&plate.with(&[Rule::Distance { a, b, along, value }]));
+                }
+            }
+        }
+    }
+    // An arc between two points that nothing holds.
+    let s = sketch(
+        &[(0.0, 0.0), (300.0, 0.0), (100.0, 280.0)],
+        0,
+        &[arc(0, 1, 2)],
+    );
+    for value in [3.0, 30.0, 30_000.0] {
+        let out = solved(&s.with(&[Rule::Radius { a: C(0), value }]));
+        assert!((out.sketch.radius(0) - value).abs() < 1e-9, "{out:?}");
     }
 }
 

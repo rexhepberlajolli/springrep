@@ -286,7 +286,7 @@ impl Chase<'_> {
                 stop = new.or(stop);
                 let mut y = aim;
                 let there = new.is_none()
-                    && model.relax(&rules, &mut y)?
+                    && model.relax(&rules, &mut y)?.is_some()
                     && model.moved(&y, &start) <= reach
                     && within(&y)
                     && model.crushed(&sizes, x, &y, |_, had| least(had)).is_empty();

@@ -572,8 +572,11 @@ fn curves_that_can_touch_are_found_to() {
     ] {
         let out = solved(&s.with(&[Rule::Tangent(C(0), C(1))])).sketch;
         assert!(touch(&out, 0, 1).1 < 1e-6, "{out:?}");
-        // And there it is found again.
-        assert_eq!(solved(&out).sketch, out);
+        // And there it is found again, as near as looking for the place comes.
+        let again = solved(&out).sketch;
+        for (one, other) in out.points.iter().zip(&again.points) {
+            assert!(one.dist(*other) < 1e-9, "{out:?} {again:?}");
+        }
     }
     // Also a circle far smaller than the spline is long.
     let s = hill(&[(3.0, 5.3)], &[circle(3, 0.05)]);
