@@ -44,7 +44,7 @@ fn on<T: Send>(threads: usize, work: impl Fn() -> T + Sync) -> Vec<T> {
 /// `lead` on the calling thread, `help` on as many more as the machine offers and can be spawned
 /// beside it. `help` must end once `lead` has, however that ends. A panic in either is the caller's.
 pub(crate) fn beside<T>(help: impl Fn() + Sync, lead: impl FnOnce() -> T) -> T {
-    let offered = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let offered = offered();
     std::thread::scope(|scope| {
         let spawned: Vec<_> = (1..offered)
             .map_while(|_| std::thread::Builder::new().spawn_scoped(scope, &help).ok())
@@ -81,7 +81,7 @@ pub(crate) fn map<T: Send>(threads: usize, n: usize, f: impl Fn(usize) -> T + Sy
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use super::{map, on};
+    use super::{beside, map, on};
 
     /// The squares of `0..n` in order, each run of the work taking the next number until none is
     /// left, as the kernel's workers take their items; and how many runs there were.
@@ -126,6 +126,16 @@ mod tests {
             assert_eq!(map(threads, 1000, |i| 3 * i + 1), want);
             assert_eq!(map(threads, 0, |i| i), Vec::<usize>::new());
         }
+    }
+
+    #[test]
+    fn what_is_counted_is_done_by_the_calling_thread_alone() {
+        let helped = AtomicUsize::new(0);
+        let help = || {
+            helped.fetch_add(1, Ordering::Relaxed);
+        };
+        let led = crate::ctx::Ctx::NONE.counted(|| beside(help, || 7));
+        assert_eq!((led, helped.into_inner()), (Ok(7), 0));
     }
 
     #[test]

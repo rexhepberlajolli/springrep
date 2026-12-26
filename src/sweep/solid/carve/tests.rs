@@ -1348,3 +1348,12 @@ fn only_seams_twice(b: &Brep) {
         }
     }
 }
+
+// What places a point of the body along the motion is most of what such a sweep does.
+#[test]
+fn a_carve_stops_at_its_limit_of_work() {
+    let (body, motion) = (slab_and_post(), tumble(40.0));
+    let ctx = crate::ctx::Ctx::with_limit(600_000);
+    let swept = ctx.counted(|| crate::ctx::sweep::solid(&ctx, &body, &motion, "sw"));
+    assert_eq!(swept.err(), Some(crate::Error::Canceled));
+}

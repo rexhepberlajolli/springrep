@@ -172,6 +172,7 @@ impl PoseJet {
     }
 
     pub(crate) fn vector(&self, v: Jet3) -> Jet3 {
+        crate::ctx::tally(40);
         let r = &self.r;
         Jet3::new(
             r[0][0] * v.x + r[0][1] * v.y + r[0][2] * v.z,
@@ -182,6 +183,7 @@ impl PoseJet {
 
     /// The vector turned back by the inverse rotation.
     pub(crate) fn back_vector(&self, v: Jet3) -> Jet3 {
+        crate::ctx::tally(40);
         let r = &self.r;
         Jet3::new(
             r[0][0] * v.x + r[1][0] * v.y + r[2][0] * v.z,
@@ -196,6 +198,7 @@ impl PoseJet {
 
     /// `self` followed by `next`.
     fn then(&self, next: &PoseJet) -> PoseJet {
+        crate::ctx::tally(120);
         let mut r = [[Jet::constant(0.0); 3]; 3];
         for (i, row) in r.iter_mut().enumerate() {
             for (j, cell) in row.iter_mut().enumerate() {

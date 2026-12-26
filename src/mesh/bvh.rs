@@ -202,6 +202,7 @@ impl Bvh {
         let mut stack = Vec::with_capacity(usize::BITS as usize);
         stack.push(gap(0));
         while let Some((g, n)) = stack.pop() {
+            crate::ctx::tally(8);
             if g > best {
                 continue;
             }

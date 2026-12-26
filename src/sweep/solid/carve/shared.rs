@@ -316,7 +316,7 @@ pub(super) fn carve_labeled(
     let mut out = carve.empty(depth);
     let mut cells: Cells = vec![([0, 0, 0], vec![carve.span])];
     let mut level = 0;
-    let hands = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let hands = threads::offered();
     while level <= depth && !cells.is_empty() && cells.len() < SHARE * hands {
         run.poll()?;
         cells = carve.descend(cells, level, level + 1, (depth, &room), &mut out);
