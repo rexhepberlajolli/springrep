@@ -569,30 +569,33 @@ impl BSpline {
             refined(seed, lo, hi)
         };
         // Where a piece turns back beside itself, the nearest sample can lie on the arm that does
-        // not come nearest, and a point of the curve would be found a whole arm away. So each
-        // stretch that may come a quarter nearer than the best is halved until it is clear of that:
-        // it lies as near its tangent at its middle as its bend, largest at an end, lets it.
+        // not come nearest, and a point of the curve would be found a whole arm away. That can be
+        // only where the best is nearer than two samples are to each other. There each stretch that
+        // may come a quarter nearer than the best is halved until it is clear of that: it lies as
+        // near its tangent at its middle as its bend, largest at an end, lets it.
         let missed = |mut best: (f64, f64), lo: f64, hi: f64| {
+            let speed = flat(self.eval_ders(best.1, 1)[1]).norm();
             let bend = |t: f64| flat(self.eval_ders(t, 2)[2]).norm();
-            let bend = bend(lo).max(bend(hi));
-            let mut open: Vec<_> = (0..samples)
-                .map(|i| (at(lo, hi, i), at(lo, hi, i + 1)))
-                .collect();
-            while let Some((a, b)) = open.pop()
-                && best.0 > tol::LINEAR
-            {
+            let mut open = Vec::new();
+            if best.0 > tol::LINEAR && best.0 * samples as f64 <= speed * (hi - lo) {
+                open.extend((0..samples).map(|i| (at(lo, hi, i), at(lo, hi, i + 1))));
+            }
+            let bend = if open.is_empty() {
+                0.0
+            } else {
+                bend(lo).max(bend(hi))
+            };
+            while let Some((a, b)) = open.pop() {
                 let (t, half) = (0.5 * (a + b), 0.5 * (b - a));
                 let [c, d1, _] = self.eval_ders(t, 1);
                 let (r, d1) = (flat(p - c), flat(d1));
                 let s = (r.dot(d1) / d1.norm2().max(1e-300)).clamp(-half, half);
-                if (r - d1 * s).norm() - 0.5 * bend * half * half >= 0.75 * best.0 {
-                    continue;
-                }
-                let found = refined((r.norm(), t), lo, hi);
-                if found.0 < best.0 {
-                    best = found;
-                }
-                if a < t && t < b {
+                let near = (r - d1 * s).norm() - 0.5 * bend * half * half;
+                if near < 0.75 * best.0 && best.0 > tol::LINEAR && a < t && t < b {
+                    let found = refined((r.norm(), t), lo, hi);
+                    if found.0 < best.0 {
+                        best = found;
+                    }
                     open.extend([(a, t), (t, b)]);
                 }
             }
