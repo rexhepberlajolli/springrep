@@ -247,6 +247,26 @@ fn a_circle_in_a_rectangle_is_an_area_and_a_hole() {
 }
 
 #[test]
+fn without_a_curve_what_it_is_between_is_one_and_what_it_closes_is_none() {
+    let mut curves = rect("a", (0.0, 0.0), (10.0, 10.0));
+    curves.extend(rect("b", (10.0, 0.0), (20.0, 10.0)));
+    curves.push(line("l", (-5.0, 5.0), (25.0, 5.0)));
+    let out = assert_sizes(&curves, &[50.0; 4]);
+    let sizes = |names: &[&str]| {
+        let parts = out.without(&names.iter().copied().collect());
+        let whole = parts.iter().map(|part| out.joined(part).unwrap());
+        let sizes = whole.map(|one| one.iter().map(|a| measured(&a.profile).round()).collect());
+        sizes.collect::<Vec<Vec<f64>>>()
+    };
+    assert_eq!(sizes(&[]), vec![[50.0]; 4]);
+    assert_eq!(sizes(&["l"]), [[100.0], [100.0]]);
+    // The side that both have is still there with one of them gone.
+    assert_eq!(sizes(&["l", "a1"]), [[100.0], [100.0]]);
+    assert_eq!(sizes(&["l", "a1", "b3"]), [[200.0]]);
+    assert_eq!(sizes(&["a0"]), vec![[50.0]; 3]);
+}
+
+#[test]
 fn a_grid_of_lines_joins_along_edges_and_not_at_corners() {
     let curves: Vec<NamedSegment> = (0..11)
         .flat_map(|k| {

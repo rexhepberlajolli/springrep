@@ -126,6 +126,30 @@ impl Areas {
         }
         Ok(out.into_values().collect())
     }
+
+    /// The areas there would be without the curves of these names, each by the numbers in
+    /// [`Areas::all`] of those that it is made of. What would not be closed then is left out.
+    pub fn without(&self, names: &BTreeSet<&str>) -> Vec<Vec<usize>> {
+        let goes = |curve: usize| {
+            let mut own = self.graph.curves[curve].names.iter();
+            own.all(|name| names.contains(name.as_str()))
+        };
+        let outside = self.areas.len();
+        let mut groups = Groups::new(outside + 1);
+        for (k, edge) in self.graph.edges.iter().enumerate() {
+            if edge.sources.iter().all(|source| goes(source.curve)) {
+                let [left, right] = [2 * k, 2 * k + 1].map(|half| self.graph.left[half]);
+                groups.join(left.unwrap_or(outside), right.unwrap_or(outside));
+            }
+        }
+        let open = groups.of(outside);
+        let mut out: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for area in 0..outside {
+            out.entry(groups.of(area)).or_default().push(area);
+        }
+        out.remove(&open);
+        out.into_values().collect()
+    }
 }
 
 /// The work a call has left.
