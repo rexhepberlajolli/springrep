@@ -932,9 +932,24 @@ impl<'a> Laws<'a> {
         })
     }
 
-    /// The laws that two curves go on in each other at an end they share: in the same direction, and
-    /// with the same bend.
-    fn curvature(&self, rule: &Rule, a: Item, b: Item) -> Option<Vec<Law>> {
+    /// The splines that rules bend at an end, with the rule, and whether that is where they stop.
+    pub(super) fn bent(&self) -> impl Iterator<Item = (usize, Rc<Spline>, bool)> {
+        let rules = self.sketch.rules.iter().enumerate();
+        rules.flat_map(|(k, rule)| match *rule {
+            Rule::Curvature(a, b) => self.ends_of(rule, a, b).map_or(Vec::new(), |ends| {
+                let bent = [(a, ends[0]), (b, ends[1])].into_iter();
+                bent.filter_map(|(item, (p, of))| match self.thing(item) {
+                    Ok(Thing::Bent(spline)) => Some((k, spline, p == of.1)),
+                    _ => None,
+                })
+                .collect()
+            }),
+            _ => Vec::new(),
+        })
+    }
+
+    /// The end that two curves share, as each of them names it, with both ends of that curve.
+    fn ends_of(&self, rule: &Rule, a: Item, b: Item) -> Option<[(usize, Span); 2]> {
         let (Item::Curve(j), Item::Curve(k)) = (a, b) else {
             return None;
         };
@@ -944,6 +959,13 @@ impl<'a> Laws<'a> {
         };
         let (of_a, of_b) = (ends(j)?, ends(k)?);
         let (p, q) = self.one_of(rule, (j, &[of_a.0, of_a.1]), (k, &[of_b.0, of_b.1]))?;
+        Some([(p, of_a), (q, of_b)])
+    }
+
+    /// The laws that two curves go on in each other at an end they share: in the same direction, and
+    /// with the same bend.
+    fn curvature(&self, rule: &Rule, a: Item, b: Item) -> Option<Vec<Law>> {
+        let [(p, of_a), (q, of_b)] = self.ends_of(rule, a, b)?;
         let (a, b) = (self.thing(a).ok()?, self.thing(b).ok()?);
         // Whether it starts there, 1, or stops there, -1.
         let leaves = |end, (from, _): Span| if end == from { 1.0 } else { -1.0 };

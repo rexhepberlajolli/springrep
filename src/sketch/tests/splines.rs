@@ -463,6 +463,45 @@ fn a_spline_goes_on_in_another_curve_with_its_bend() {
 }
 
 #[test]
+fn a_spline_that_goes_on_in_a_line_is_not_folded_for_that() {
+    let hill = vec![(0.0, 0.0), (60.0, 100.0), (200.0, 20.0)];
+    let zigzag = vec![
+        (0.0, 0.0),
+        (50.0, 80.0),
+        (100.0, 0.0),
+        (150.0, 80.0),
+        (200.0, 0.0),
+    ];
+    for (mut points, degrees) in [hill, zigzag]
+        .into_iter()
+        .flat_map(|points| (0..12).map(move |k| (points.clone(), 30.0 * f64::from(k))))
+    {
+        let count = points.len();
+        let along: Vec<usize> = (0..count).collect();
+        let back: Vec<usize> = (0..count).rev().collect();
+        let (sin, cos) = f64::to_radians(degrees).sin_cos();
+        points.push((150.0 * cos, 150.0 * sin));
+        for (spline, holds) in [&along, &back].map(|s| [(s, true), (s, false)]).concat() {
+            let mut s = sketch(&points, 0, &[fit(spline), line(count, 0)]);
+            // The line stays, or nothing does.
+            s.still = if holds { vec![0, count] } else { vec![] };
+            let name = format!("{spline:?} {degrees} {holds}");
+            match solve(&s.with(&[Rule::Curvature(C(0), C(1))])).unwrap() {
+                Outcome::Solved(out) => {
+                    let ways = (0..=400).map(|k| look(&out.sketch, 0, f64::from(k) / 400.0).1);
+                    let ways: Vec<Vec2> = ways.collect();
+                    let least = ways.windows(2).map(|two| two[0].dot(two[1]));
+                    let least = least.fold(1.0, f64::min);
+                    assert!(least > 0.9, "{name}: {least} {out:?}");
+                }
+                // Only where the line comes from the side that the spline goes to.
+                Outcome::Conflicting(_) => assert!(!(130.0..280.0).contains(&degrees), "{name}"),
+            }
+        }
+    }
+}
+
+#[test]
 fn what_has_to_turn_far_does_not_fly_off() {
     // The line comes back along the spline, and has to go on in it.
     let points = [(0.0, 0.0), (40.0, 30.0), (100.0, 0.0), (60.0, 20.0)];

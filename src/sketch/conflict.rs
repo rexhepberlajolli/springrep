@@ -132,10 +132,10 @@ impl Model<'_> {
     /// The numbers near `x`, at which the rules `on` are true, for which `rule` is too, or the few
     /// of them it cannot be true with.
     fn join(&self, x: &[f64], on: &[usize], rule: usize) -> Result<Joined<Vec<usize>>> {
-        let with = |few: &[usize]| self.attempt(x, few);
+        let with = |few: &[usize]| self.find(x, few);
         let all = [on, &[rule]].concat();
         for from in [x, &self.start] {
-            if let Some(y) = self.attempt(from, &all)? {
+            if let Some(y) = self.find(from, &all)? {
                 return Ok(Ok(y));
             }
         }

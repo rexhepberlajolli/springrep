@@ -2,7 +2,7 @@
 
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
-use super::{Curve, laws::point};
+use super::{Curve, laws::point, model::Work};
 use crate::{
     Result,
     error::invalid,
@@ -161,6 +161,28 @@ impl Spline {
                 Some(place)
             }
         }
+    }
+
+    /// How fast it goes where it is slowest, as a part of how fast it would go evenly: nearly nothing
+    /// where it has a cusp, and nothing where it folds back.
+    pub(super) fn slowest(&self, work: &Work, x: &[f64]) -> Result<f64> {
+        work.spend(1000 * self.points.len())?;
+        let Some(curve) = self.made(x) else {
+            return Ok(0.0);
+        };
+        let spans = curve.control_points().len() - curve.degree();
+        let places = (0..spans).flat_map(|span| [0.0, 0.25, 0.5, 0.75].map(|way| (span, way)));
+        let places = places.chain([(spans - 1, 1.0)]);
+        let speeds: Vec<Vec2> = places
+            .map(|(span, way)| Place::new(self, curve.clone(), span, way))
+            .map(|place| place.ders[1] / place.chord())
+            .collect();
+        let back = speeds.windows(2).any(|two| two[0].dot(two[1]) <= 0.0);
+        let slowest = speeds
+            .iter()
+            .map(|v| v.norm())
+            .fold(f64::INFINITY, f64::min);
+        Ok(if back { 0.0 } else { slowest })
     }
 
     /// The place nearest to `q`. When that is an end the spline goes on past it, as long as the span

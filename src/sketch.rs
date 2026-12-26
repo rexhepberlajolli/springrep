@@ -285,7 +285,7 @@ pub fn solve(sketch: &Sketch) -> Result<Outcome> {
 pub(crate) fn solve_in(ctx: &Ctx, sketch: &Sketch) -> Result<Outcome> {
     let model = Model::new(ctx, sketch)?;
     let all: Vec<usize> = (0..sketch.rules.len()).collect();
-    let x = match model.attempt(&model.start, &all)? {
+    let x = match model.find(&model.start, &all)? {
         Some(x) => x,
         None => match model.one_by_one()? {
             Ok(x) => x,

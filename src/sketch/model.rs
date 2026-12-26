@@ -52,6 +52,9 @@ const SWING: f64 = 0.1;
 const LEAST_PART: f64 = 0.1;
 const MOST_PARTS: usize = 24;
 
+/// What [`Spline::slowest`] is at least for a spline that was not folded and is bent at an end.
+const SLOWEST: f64 = 0.1;
+
 /// The most steps towards one set of laws.
 const MOST_STEPS: usize = 100;
 
@@ -126,6 +129,16 @@ impl Size {
     }
 }
 
+/// An end at which a rule bends a spline.
+struct Bent {
+    rule: usize,
+    spline: Rc<Spline>,
+    /// Whether that is where it stops.
+    stops: bool,
+    /// [`Spline::slowest`] as the sketch came.
+    slowest: f64,
+}
+
 /// The work a call has left.
 pub(super) struct Work<'a> {
     pub(super) ctx: &'a Ctx,
@@ -162,6 +175,8 @@ pub(super) struct Model<'a> {
     /// which way they go.
     pub(super) whole: Vec<(usize, bool)>,
     pub(super) contacts: Vec<Contact>,
+    /// The ends of splines that are to go on in another curve with the same bend.
+    bent: Vec<Bent>,
     /// The numbers that are only of contacts.
     pub(super) of_contacts: Range<usize>,
 }
@@ -222,8 +237,18 @@ impl<'a> Model<'a> {
                 sizes.push(Size::Speed(spline.clone(), *p, place.chord()));
             }
         }
+        let mut bent = Vec::new();
+        for (rule, spline, stops) in laws.bent() {
+            bent.push(Bent {
+                rule,
+                slowest: spline.slowest(&work, &laws.start)?,
+                spline,
+                stops,
+            });
+        }
         Ok(Model {
             work,
+            bent,
             own: laws.own(),
             rules,
             turning: sketch.rules.iter().map(|r| laws.turning(r)).collect(),
@@ -282,7 +307,35 @@ impl<'a> Model<'a> {
             .flat_map(|l| l.ways());
         let aimed =
             ways.all(|way| !matches!(way, Way::Span(s) if vector(&x, *s).norm() <= NOTHING));
+        // Folded back on itself a spline has any bend at its end, but nobody would draw that.
+        for bent in self.bent.iter().filter(|b| on.contains(&b.rule)) {
+            if bent.spline.slowest(&self.work, &x)? < SLOWEST.min(0.5 * bent.slowest) {
+                return Ok(None);
+            }
+        }
         Ok((sound && aimed).then_some(x))
+    }
+
+    /// [`Model::attempt`], and when that finds nothing, from where the splines that `on` bends at an
+    /// end are straight there: what bends much gets to any other bend by way of a fold.
+    pub(super) fn find(&self, x: &[f64], on: &[usize]) -> Result<Option<Vec<f64>>> {
+        if let Some(y) = self.attempt(x, on)? {
+            return Ok(Some(y));
+        }
+        let mut eased = x.to_vec();
+        for bent in self.bent.iter().filter(|b| on.contains(&b.rule)) {
+            let ends = match (&bent.spline.points[..], bent.stops) {
+                (&[a, b, c, ..], false) | (&[.., c, b, a], true) => [a, b, c],
+                _ => continue,
+            };
+            let [a, b, c] = ends.map(|p| point(x, p));
+            let at = a.lerp(c, a.dist(b) / (a.dist(b) + b.dist(c)));
+            (eased[2 * ends[1]], eased[2 * ends[1] + 1]) = (at.x, at.y);
+        }
+        match eased == x {
+            true => Ok(None),
+            false => self.attempt(&eased, on),
+        }
     }
 
     /// The numbers that are one or known by the rules `on`, and the laws that say more than that.
