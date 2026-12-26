@@ -86,6 +86,7 @@ impl Net {
 
     /// The product of two polynomials, in Bernstein form of the summed degrees.
     pub(crate) fn times(&self, o: &Net) -> Net {
+        crate::ctx::tally((self.c.len() * o.c.len()) as u64 + 100);
         let (m1, n1, m2, n2) = (self.rows - 1, self.cols - 1, o.rows - 1, o.cols - 1);
         let (rows, cols) = (m1 + m2 + 1, n1 + n2 + 1);
         let table = |n: usize| (0..=n).map(|k| binomial(n, k)).collect::<Vec<f64>>();
@@ -137,6 +138,7 @@ impl Net {
 
     /// The two halves, cut across u or across v at the middle (de Casteljau).
     pub(crate) fn halves(&self, across_u: bool) -> [Net; 2] {
+        crate::ctx::tally(8 * self.c.len() as u64 + 100);
         let (lines, len) = if across_u {
             (self.cols, self.rows)
         } else {
@@ -188,6 +190,7 @@ impl Net {
 const SMALL: usize = 64;
 
 pub(crate) fn scalar_casteljau(c: &[f64], t: f64) -> f64 {
+    crate::ctx::tally(20);
     // Distance gradients on degree p patches have 3p or 3p+1 coefficients.
     // Give the compiler constant trip counts for their midpoint evaluations.
     if t == 0.5 {

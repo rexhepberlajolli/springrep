@@ -246,6 +246,7 @@ impl Surface {
     }
 
     pub fn eval(&self, u: f64, v: f64) -> Point3 {
+        crate::ctx::tally(5);
         match self {
             Surface::Plane(s) => s.frame.at(u, v),
             Surface::Cylinder(s) => s.frame.origin + s.frame.radial(u) * s.radius + s.frame.z * v,
@@ -279,6 +280,7 @@ impl Surface {
 
     /// The point and its two first partial derivatives.
     pub fn d1(&self, u: f64, v: f64) -> (Point3, Vec3, Vec3) {
+        crate::ctx::tally(5);
         match self {
             Surface::Plane(s) => (s.frame.at(u, v), s.frame.x, s.frame.y),
             Surface::Cylinder(s) => {
@@ -356,6 +358,7 @@ impl Surface {
 
     /// The three second partial derivatives, `(Suu, Suv, Svv)`.
     pub fn d2(&self, u: f64, v: f64) -> (Vec3, Vec3, Vec3) {
+        crate::ctx::tally(5);
         match self {
             Surface::Plane(_) => (Vec3::ZERO, Vec3::ZERO, Vec3::ZERO),
             Surface::Cylinder(s) => (-s.frame.radial(u) * s.radius, Vec3::ZERO, Vec3::ZERO),
@@ -785,6 +788,7 @@ impl Surface {
     /// The parameters of the surface point nearest `p`. A periodic parameter comes back in its
     /// first period.
     pub fn project(&self, p: Point3) -> Vec2 {
+        crate::ctx::tally(5);
         match self {
             Surface::Plane(s) => {
                 let l = s.frame.to_local(p);
@@ -1099,6 +1103,7 @@ impl Surface {
     /// [`Surface::project_near_raw`], with `global` for the nearest point, [`Surface::project`]'s,
     /// where the walk from `hint` does not settle it.
     fn project_near_raw_by(&self, p: Point3, hint: Vec2, global: impl Fn(Point3) -> Vec2) -> Vec2 {
+        crate::ctx::tally(5);
         if let Surface::Extrusion(e) = self
             && let Some(uv) = circular_shadow(e, p)
         {

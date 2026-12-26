@@ -11,8 +11,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// thread can be had, as on a WebAssembly host without threads, and the calling thread's run then
 /// does the work alone. A panic in `work` is the caller's, whichever thread it struck.
 pub(crate) fn spread<T: Send>(most: usize, work: impl Fn() -> T + Sync) -> Vec<T> {
-    let offered = std::thread::available_parallelism().map_or(1, |n| n.get());
-    on(offered.min(most), work)
+    on(offered().min(most), work)
+}
+
+/// How many threads there are to spread work over.
+pub(crate) fn offered() -> usize {
+    match crate::ctx::is_counted() {
+        true => 1,
+        false => std::thread::available_parallelism().map_or(1, |n| n.get()),
+    }
 }
 
 /// [`spread`] over `threads` threads, the calling thread among them, or over as many of them as

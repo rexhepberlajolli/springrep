@@ -1,6 +1,8 @@
 //! The context an operation runs under. Its fields are private to this module, so the rest of the
 //! kernel reaches them only through the helpers below.
 
+use std::cell::Cell;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -40,6 +42,47 @@ struct RunState {
 /// The largest count `done` and `total` hold.
 const MASK: u64 = (1 << 28) - 1;
 
+thread_local! {
+    /// What was done since the last poll, and how much may be, where a run counts that: see
+    /// [`Ctx::counted`].
+    static TALLY: Cell<Option<Tally>> = const { Cell::new(None) };
+}
+
+#[derive(Clone, Copy)]
+struct Tally {
+    done: u64,
+    most: u64,
+}
+
+/// How much [`tally`] counts for one work: so many that this is about a microsecond.
+const TALLIES: u64 = 400;
+
+/// How much of that one work is that is asked for where everything is counted: most of what it stands
+/// for is counted already.
+const ASKED: u64 = 40;
+
+/// What is thrown to leave a step that was more than its run may take.
+struct Stopped;
+
+/// Counts something that is done very often and knows no context, such as finding a place on a
+/// curve: about one for each two nanoseconds. Once it is more than the run may take, it goes straight
+/// back to [`Ctx::counted`], or at the next poll where nothing can unwind, as in WebAssembly.
+pub(crate) fn tally(times: u64) {
+    let Some(mut tally) = TALLY.get() else {
+        return;
+    };
+    tally.done += times;
+    TALLY.set(Some(tally));
+    if cfg!(panic = "unwind") && tally.done > tally.most {
+        resume_unwind(Box::new(Stopped));
+    }
+}
+
+/// Whether [`Ctx::counted`] is running, so that nothing is given to another thread.
+pub(crate) fn is_counted() -> bool {
+    TALLY.get().is_some()
+}
+
 impl Ctx {
     /// The empty context every function outside [`crate::ctx`] runs under: it is never canceled,
     /// records no progress and allocates nothing.
@@ -70,6 +113,32 @@ impl Ctx {
         Ctx {
             run: Some(Arc::new(run)),
             reports: true,
+        }
+    }
+
+    /// Runs `work` on this thread alone, and counts to this run all that it does: also what polls no
+    /// context or another one, and what a long step between two polls is made of. So the limit stops
+    /// anything that takes long, and is passed by the same work on every machine:
+    /// [`Error::Canceled`], whatever came of it.
+    pub fn counted<T>(&self, work: impl FnOnce() -> T) -> Result<T> {
+        struct Before(Option<Tally>);
+        impl Drop for Before {
+            fn drop(&mut self) {
+                TALLY.set(self.0);
+            }
+        }
+        let _before = Before(TALLY.replace(Some(Tally {
+            done: 0,
+            most: u64::MAX,
+        })));
+        self.spend(0)?;
+        match catch_unwind(AssertUnwindSafe(work)) {
+            Ok(out) => self.spend(0).map(|()| out),
+            Err(thrown) if thrown.is::<Stopped>() => {
+                let _ = self.spend(0);
+                Err(Error::Canceled)
+            }
+            Err(panic) => resume_unwind(panic),
         }
     }
 
@@ -139,9 +208,20 @@ impl Ctx {
     pub fn spend(&self, work: u64) -> Result<()> {
         if let Some(run) = &self.run
             && run.limit > 0
-            && run.spent.fetch_add(work, Ordering::Relaxed) + work > run.limit
         {
-            self.cancel();
+            let tally = TALLY.get();
+            let done = tally.map_or(0, |tally| tally.done + ASKED * work);
+            let work = tally.map_or(work, |_| done / TALLIES);
+            let spent = run.spent.fetch_add(work, Ordering::Relaxed) + work;
+            if spent > run.limit {
+                self.cancel();
+            }
+            if tally.is_some() {
+                TALLY.set(Some(Tally {
+                    done: done % TALLIES,
+                    most: (run.limit.saturating_sub(spent) + 1) * TALLIES,
+                }));
+            }
         }
         self.look()
     }
@@ -433,6 +513,38 @@ mod tests {
         ctx.reset();
         assert_eq!(ctx.spend(5), Ok(()));
         assert_eq!(ctx.poll(), Err(Error::Canceled));
+    }
+
+    #[test]
+    fn a_counted_run_is_stopped_by_what_polls_nothing_and_counts_the_same_every_time() {
+        let work = |times: u64| (0..times).for_each(|_| tally(TALLIES));
+        let ctx = Ctx::with_limit(1000);
+        // What nobody asked for is counted when it is done, and only in there.
+        work(10_000);
+        assert_eq!(ctx.counted(|| work(400)), Ok(()));
+        work(10_000);
+        assert_eq!(ctx.spent(), 400);
+        let seen = ctx.counted(|| {
+            work(100);
+            let polled = Ctx::NONE.poll().and_then(|()| ctx.spend(0));
+            (polled, ctx.spent(), crate::threads::offered())
+        });
+        assert_eq!(seen, Ok((Ok(()), 500, 1)));
+        // It does not wait for the next poll, nor for its end.
+        let mut left = u64::MAX;
+        let stopped = ctx.counted(|| {
+            left = 1_000_000;
+            while left > 0 {
+                work(1);
+                left -= 1;
+            }
+        });
+        assert_eq!(stopped, Err(Error::Canceled));
+        assert!((999_400..1_000_000).contains(&left), "{left}");
+        assert!(ctx.is_canceled() && !is_counted());
+        assert_eq!(ctx.counted(|| ()), Err(Error::Canceled));
+        // Without a limit nothing is too much.
+        assert_eq!(Ctx::NONE.counted(|| work(2000)), Ok(()));
     }
 
     #[test]

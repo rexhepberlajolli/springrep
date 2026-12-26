@@ -55,6 +55,7 @@ pub mod sweep;
 pub mod tol;
 
 pub use context::{Ctx, Progress, Stage};
+pub(crate) use context::{is_counted, tally};
 
 #[cfg(test)]
 mod tests;

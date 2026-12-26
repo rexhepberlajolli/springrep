@@ -2831,7 +2831,7 @@ fn crossings_on(
         PairState::Check { searched }
     };
 
-    let workers = threads.min(std::thread::available_parallelism().map_or(1, |n| n.get()));
+    let workers = threads.min(threads::offered());
     let mut scan_from = if workers > 1 { 0 } else { order.len() };
     let mut out = Vec::new();
     for (k, &i) in order.iter().enumerate() {

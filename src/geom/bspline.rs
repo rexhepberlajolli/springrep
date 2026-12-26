@@ -249,6 +249,7 @@ impl BSpline {
     /// The point and its first `nd` derivatives at `t`, from the span's polynomial about the
     /// nearer end of the span: exact at both ends, and its local parameter at most ½.
     pub fn eval_ders(&self, t: f64, nd: usize) -> [Vec3; 3] {
+        crate::ctx::tally(5);
         let t = self.wrap(t);
         let i = self.span(t);
         let (t0, t1) = (self.knots[i], self.knots[i + 1]);
@@ -532,6 +533,7 @@ impl BSpline {
                 (gap, lo, hi)
             })
             .collect();
+        crate::ctx::tally(10 * pieces.len() as u64);
         let dist = |t: f64| flat(self.eval(t) - p).norm();
         let search = |lo: f64, hi: f64| {
             let n = 8;
@@ -957,6 +959,7 @@ impl BSpline {
     /// between them (W. Boehm, "Inserting new knots into B-spline curves", Computer-Aided Design
     /// 12(4), 1980).
     pub(crate) fn with_knot(&self, t: f64, times: usize) -> Result<BSpline> {
+        crate::ctx::tally(5 * self.ctrl.len() as u64 + 100);
         if self.periodic {
             return invalid("a knot is inserted into an open spline");
         }
@@ -989,6 +992,7 @@ impl BSpline {
     /// each inserted until it has `p` knots, where the curve passes through a control point, and
     /// the control points from the one to the other kept.
     pub(crate) fn segment(&self, a: f64, b: f64) -> Result<BSpline> {
+        crate::ctx::tally(5 * self.ctrl.len() as u64 + 100);
         let p = self.degree;
         // An end on a knot to rounding is on it: one inserted beside it would leave a span too
         // short to carry a direction. Where another span's parameters run far longer, an end may
@@ -1105,6 +1109,7 @@ fn extremes_on_piece(
     t0: f64,
     t1: f64,
 ) {
+    crate::ctx::tally(50);
     let qa = 2.0 * g0 - 4.0 * g1 + 2.0 * g2;
     let qb = -3.0 * g0 + 4.0 * g1 - g2;
     let scale = g0.abs().max(g1.abs()).max(g2.abs());

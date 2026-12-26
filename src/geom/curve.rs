@@ -73,6 +73,7 @@ impl Curve {
     }
 
     pub fn eval(&self, t: f64) -> Point3 {
+        crate::ctx::tally(5);
         match self {
             Curve::BSpline(b) => b.eval(t),
             Curve::Intersection(c) => c.approx.eval(t),
@@ -82,6 +83,7 @@ impl Curve {
     }
 
     pub fn d1(&self, t: f64) -> (Point3, Vec3) {
+        crate::ctx::tally(5);
         let spline = |b: &BSpline| {
             let [p, d, _] = b.eval_ders(t, 1);
             (p, d)
@@ -107,6 +109,7 @@ impl Curve {
     }
 
     pub fn d2(&self, t: f64) -> (Point3, Vec3, Vec3) {
+        crate::ctx::tally(5);
         match self {
             Curve::Line(l) => (l.origin + l.dir * t, l.dir, Vec3::ZERO),
             Curve::Circle(c) => {

@@ -164,6 +164,7 @@ impl Bvh {
         }
         let mut stack = vec![0];
         while let Some(n) = stack.pop() {
+            crate::ctx::tally(8);
             let (bb, node) = &self.nodes[n];
             if !line_meets(bb, q, d) {
                 continue;
@@ -231,6 +232,7 @@ impl Bvh {
         }
         let mut stack = vec![0];
         while let Some(n) = stack.pop() {
+            crate::ctx::tally(8);
             let (bb, node) = &self.nodes[n];
             if box_gap(bb, q) > d {
                 continue;
@@ -288,6 +290,7 @@ impl Bvh {
         };
         let mut stack = vec![0];
         while let Some(n) = stack.pop() {
+            crate::ctx::tally(8);
             let (bb, node) = &self.nodes[n];
             if !meets(bb) {
                 continue;
@@ -323,6 +326,7 @@ impl Bvh {
         let moved = |b: &Aabb| moved_box(b, t);
         let mut stack = vec![(0usize, 0usize)];
         while let Some((a, b)) = stack.pop() {
+            crate::ctx::tally(8);
             let (ba, na) = &self.nodes[a];
             let (bb, nb) = &other.nodes[b];
             let bb = moved(bb);
@@ -377,6 +381,7 @@ impl Bvh {
         let mut heap = BinaryHeap::new();
         heap.push(Reverse(Gap(gap(0, 0), 0, 0)));
         while let Some(Reverse(Gap(g, a, b))) = heap.pop() {
+            crate::ctx::tally(5);
             if g > best || best == 0.0 {
                 break;
             }
@@ -422,6 +427,7 @@ impl Bvh {
         }
         let mut stack = vec![0];
         while let Some(n) = stack.pop() {
+            crate::ctx::tally(8);
             let (bb, node) = &self.nodes[n];
             if !meets(bb) {
                 continue;
@@ -457,6 +463,7 @@ impl Bvh {
         };
         let mut stack = vec![0];
         while let Some(n) = stack.pop() {
+            crate::ctx::tally(8);
             let (bb, node) = &self.nodes[n];
             if !meets(bb) {
                 continue;
@@ -611,6 +618,7 @@ pub(crate) fn on_segment(p: Point3, a: Point3, b: Point3) -> Point3 {
 /// vanishes, if that lies in the square, and otherwise on the square's rim: an end of one segment
 /// against the other.
 pub(crate) fn segments(p1: Point3, q1: Point3, p2: Point3, q2: Point3) -> (f64, Point3, Point3) {
+    crate::ctx::tally(3);
     let (d1, d2, apart) = (q1 - p1, q2 - p2, p1 - p2);
     let (l1, l2, lean) = (d1.dot(d1), d2.dot(d2), d1.dot(d2));
     let mut best = (f64::INFINITY, p1, p2);
@@ -667,6 +675,7 @@ pub(crate) fn on_triangle(p: Point3, t: &[Point3; 3]) -> Point3 {
 /// The closest points of a segment and a triangle: where the segment crosses the triangle, or the
 /// nearest of its ends to the triangle and its sides to the segment.
 pub(crate) fn segment_triangle(p: Point3, q: Point3, t: &[Point3; 3]) -> (f64, Point3, Point3) {
+    crate::ctx::tally(5);
     if let Some(x) = crossing(p, q, t) {
         return (0.0, x, x);
     }

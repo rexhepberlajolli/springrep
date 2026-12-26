@@ -261,6 +261,7 @@ impl Cdt {
     /// As [`Cdt::insert`] with the location already known. `Err` holds the vertex already at `q`,
     /// or [`NONE`] when the point cannot go in.
     pub(super) fn insert_at(&mut self, q: Vec2, m: Metric, loc: Located) -> Result<u32, u32> {
+        crate::ctx::tally(150);
         let v = self.p.len() as u32;
         match loc {
             Located::Blocked => return Err(NONE),
@@ -388,6 +389,7 @@ impl Cdt {
 
     /// Whether edge `k` of `t` should be flipped to restore the Delaunay property.
     fn illegal(&self, t: u32, k: usize) -> bool {
+        crate::ctx::tally(8);
         let ti = t as usize;
         let u = self.nbr[ti][k];
         if u == NONE || self.fixed[ti][k] {

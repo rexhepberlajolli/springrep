@@ -150,6 +150,7 @@ impl Basis {
     /// `N` is any length past the degree: the arrays are only that long, so a low degree does
     /// not clear and copy the room a degree-15 basis needs.
     fn ders<const N: usize>(&self, i: usize, t: f64, nd: usize) -> [[f64; N]; 3] {
+        crate::ctx::tally(8);
         if self.bezier {
             // The same sums with the degree a constant where a screw sweep has it, along the turn
             // and along an arc or a line of its profile, so that they unroll.
@@ -781,6 +782,7 @@ fn bernstein_from_values(n: usize) -> Vec<Vec<f64>> {
 
 /// Inserts knot `t` once into a curve of homogeneous control points (Boehm's algorithm).
 fn insert_knot(knots: &mut Vec<f64>, p: usize, pts: &mut Vec<[f64; 4]>, t: f64) {
+    crate::ctx::tally(pts.len() as u64 + 20);
     let n = pts.len();
     let mut k = p;
     while k + 1 < n && knots[k + 1] <= t {
@@ -1354,6 +1356,7 @@ impl IsoLine<'_> {
 
     /// [`IsoLine::d1`] by a Horner pass over the span polynomial in the free parameter.
     fn d1_poly(&self, free: &Basis, i: usize, t: f64) -> (Point3, Vec3, Vec3) {
+        crate::ctx::tally(10);
         let h = free.knots[i + 1] - free.knots[i];
         let x = (t - free.knots[i]) / h;
         let (x, end) = if x > 0.5 { (x - 1.0, 1) } else { (x, 0) };
@@ -1775,6 +1778,7 @@ impl NurbsSurface {
 
     #[allow(clippy::needless_range_loop)]
     fn d1_n<const N: usize>(&self, u: f64, v: f64) -> (Point3, Vec3, Vec3) {
+        crate::ctx::tally(8);
         let u = self.bu.wrap(u, self.u_period);
         let v = self.bv.wrap(v, self.v_period);
         let (pu, pv) = (self.bu.degree, self.bv.degree);
@@ -1849,6 +1853,7 @@ impl NurbsSurface {
     /// [`NurbsSurface::d1`] sums its point.
     #[allow(clippy::needless_range_loop)]
     fn point_from(&self, iu: usize, iv: usize, nu: &[f64], nv: &[f64]) -> Point3 {
+        crate::ctx::tally(8);
         let (pu, pv) = (self.bu.degree, self.bv.degree);
         let net = self.weighted();
         let mut h = [0.0; 4];
@@ -2819,6 +2824,7 @@ impl NurbsSurface {
     /// The four nearest seeds at distinct points, nearest first, each with its squared distance
     /// from `p`, found by measuring every seed in turn; fewer are left at infinity.
     fn nearest_seeds_in_turn(&self, p: Point3) -> [(f64, Vec2); 4] {
+        crate::ctx::tally(4 * self.seeds().len() as u64);
         let same = self.same_seed();
         let mut near = [(f64::INFINITY, Vec2::ZERO); 4];
         let mut at = [Point3::ZERO; 4];
@@ -2848,15 +2854,18 @@ impl NurbsSurface {
     fn nearest_seeds_by_blocks(&self, p: Point3) -> Option<[(f64, Vec2); 4]> {
         let grid = self.seed_grid();
         let blocks = self.seed_blocks();
+        crate::ctx::tally(blocks.groups.len() as u64);
         // Squared distance and seed number, least first; an unfilled place loses to every seed.
         let mut near = [(f64::INFINITY, 0usize); 4];
         let mut crowded = f64::INFINITY;
         let mut row = |r: usize, near: &mut [(f64, usize); 4]| {
             let runs = &blocks.runs[r * blocks.runs_per_row..(r + 1) * blocks.runs_per_row];
+            crate::ctx::tally(20 + runs.len() as u64);
             for (k, run) in runs.iter().enumerate() {
                 if box_gap2(run, p) > near[3].0 {
                     continue;
                 }
+                crate::ctx::tally(SEED_RUN as u64);
                 let first = r * grid.row + k * SEED_RUN;
                 let last = (first + SEED_RUN).min((r + 1) * grid.row);
                 for n in first..last {
@@ -3043,6 +3052,7 @@ impl NurbsSurface {
     /// The homogeneous point and its derivatives up to `order` (at most 2), in the order
     /// `(0,0), (1,0), (0,1), (2,0), (1,1), (0,2)`, and how many of them are filled.
     fn poly_ders(&self, u: f64, v: f64, order: usize) -> ([[f64; 4]; 6], usize) {
+        crate::ctx::tally(20);
         let u = self.bu.wrap(u, self.u_period);
         let v = self.bv.wrap(v, self.v_period);
         let (pu, pv) = (self.bu.degree, self.bv.degree);
@@ -3145,6 +3155,7 @@ impl NurbsSurface {
     /// inversion clamped to the domain (Piegl & Tiller, *The NURBS Book*, §6.1), and the nearer of
     /// the two kept.
     fn search(&self, p: Point3, uv: Vec2, start: Option<[Vec3; 6]>) -> (Vec2, f64, bool) {
+        crate::ctx::tally(100);
         let (uv, d, settled) = self.descend(p, uv, start);
         match self.still_line_foot(p, uv) {
             // The line's point is taken only as the point it is: a foot where it is one, else
@@ -3723,6 +3734,7 @@ impl NurbsSurface {
         }
         let patches = self.patches();
         let gap = |k: usize| box_gap2(&patches[k].bbox, p);
+        crate::ctx::tally(5 * near.len() as u64);
         near.sort_by(|&a, &b| gap(a).total_cmp(&gap(b)));
         let mut bound = Bound {
             s: self,
@@ -4129,6 +4141,7 @@ impl Bound<'_> {
 
     /// Searches `pc`, at `depth` halvings into its patch.
     fn piece(&mut self, pc: Piece, depth: usize) {
+        crate::ctx::tally(1200);
         if self.best.0 <= self.enough {
             return;
         }

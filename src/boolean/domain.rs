@@ -764,6 +764,7 @@ fn trim_angle_clear<R: Run>(
         depth: u32,
         clear: &mut f64,
     ) -> f64 {
+        crate::ctx::tally(5);
         let tm = 0.5 * (ta + tb);
         let mid = (a + b) * 0.5;
         let dev = m.dist(mid);
