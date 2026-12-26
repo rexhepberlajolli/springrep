@@ -5,7 +5,7 @@ use super::{
     model::{Model, Work},
     sparse::{Row, reduce},
 };
-use crate::{Result, error::invalid};
+use crate::{Error, Result, error::invalid};
 
 /// A slope, or what is left of one, that counts as none.
 pub(super) const NONE: f64 = 1e-7;
@@ -134,9 +134,13 @@ impl Model<'_> {
     /// The numbers near `x`, at which the rules `on` are true, for which `rule` is too, or the few
     /// of them it cannot be true with.
     fn join(&self, x: &[f64], on: &[usize], rule: usize) -> Result<Joined<Vec<usize>>> {
-        let with = |few: &[usize]| self.find(x, few);
         let all = [on, &[rule]].concat();
+        // From the start all rules together were tried before.
+        let mut tried = all.len() == self.rules.len();
         for from in [x, &self.start] {
+            if from == self.start && std::mem::replace(&mut tried, true) {
+                continue;
+            }
             if let Some(y) = self.find(from, &all)? {
                 return Ok(Ok(y));
             }
@@ -152,31 +156,64 @@ impl Model<'_> {
                 }
             }
         }
-        // From the rule and those it depends on, take in the one that is broken most until nothing
-        // is found.
-        let mut few = self.against(x, on, rule)?;
-        while let Some(y) = with(&few)? {
-            let worst = on
-                .iter()
-                .map(|&r| (self.off(r, &y), r))
-                .filter(|&(_, r)| !few.contains(&r) && !self.holds(r, &y))
-                .max_by(|a, b| a.0.total_cmp(&b.0));
-            match worst {
-                Some((_, r)) => few.push(r),
-                None => return Ok(Ok(y)),
-            }
-        }
-        // Then leave out each that is not needed for that.
-        let mut k = 1;
-        while k < few.len() {
-            let mut fewer = few.clone();
-            fewer.remove(k);
-            match with(&fewer)? {
-                Some(_) => k += 1,
-                None => few = fewer,
-            }
+        // Which few of them that are takes much more work to find out than that there are some. Half of
+        // what is left is for that, and in a large sketch there can be more of them than need be.
+        let mut few = all;
+        let spare = self.work.left.get() / 2;
+        self.work.left.set(self.work.left.get() - spare);
+        let found = self.fewer(x, on, rule, &mut few);
+        self.work.left.set(self.work.left.get() + spare);
+        match found {
+            Ok(Some(y)) => return Ok(Ok(y)),
+            Ok(None) | Err(Error::Unsupported(_)) => (),
+            Err(error) => return Err(error),
         }
         few.sort_unstable();
         Ok(Err(few))
+    }
+
+    /// Leaves in `few`, which are `on` and `rule`, only what cannot be true together, for as long as
+    /// there is work left. Gives the numbers for which all are true when they are found on the way.
+    fn fewer(
+        &self,
+        x: &[f64],
+        on: &[usize],
+        rule: usize,
+        few: &mut Vec<usize>,
+    ) -> Result<Option<Vec<f64>>> {
+        // From the rule and those it depends on, take in those that are broken most, each time twice as
+        // many, until nothing is found.
+        let mut some = self.against(x, on, rule)?;
+        let mut more = 1;
+        while let Some(y) = self.find(x, &some)? {
+            let mut broken: Vec<_> = on
+                .iter()
+                .filter(|&&r| !some.contains(&r) && !self.holds(r, &y))
+                .map(|&r| (self.off(r, &y), r))
+                .collect();
+            if broken.is_empty() {
+                return Ok(Some(y));
+            }
+            broken.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)));
+            some.extend(broken.iter().take(more).map(|b| b.1));
+            more *= 2;
+        }
+        *few = some;
+        // Then leave out all that is not needed for that, as many at once as can be: it takes much work
+        // to find nothing, and little to find what there is when too much was left out.
+        let mut part = few.len();
+        while part > 1 {
+            part = part.div_ceil(2);
+            let mut k = 1;
+            while k < few.len() {
+                let mut fewer = few.clone();
+                fewer.drain(k..few.len().min(k + part));
+                match self.find(x, &fewer)? {
+                    Some(_) => k += part,
+                    None => *few = fewer,
+                }
+            }
+        }
+        Ok(None)
     }
 }

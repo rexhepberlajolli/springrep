@@ -1006,6 +1006,37 @@ fn a_conflict_names_the_few_rules_in_it() {
 }
 
 #[test]
+fn a_conflict_with_many_rules_in_it_is_found_before_the_work_runs_out() {
+    // Beside the polygon two points that have nothing to do with it.
+    let beside = |mut s: Sketch| {
+        let first = s.points.len();
+        s.points.extend([v(-900.0, 0.0), v(-900.0, 50.0)]);
+        s.with(&[Rule::Vertical(P(first), Some(P(first + 1)))])
+    };
+    // Sides that are near each other are never square to each other, both level or parallel.
+    let level = |side| Rule::Horizontal(C(side), None);
+    for more in [
+        vec![Rule::Perpendicular(C(1), C(2))],
+        vec![level(1), level(3)],
+        vec![Rule::Parallel(C(1), C(3))],
+    ] {
+        let s = beside(polygon(48, false, 0.3));
+        let free = s.rules.len() - 1;
+        let s = s.with(&more);
+        let found = conflicts(&s);
+        assert_eq!(found.len(), 1, "{more:?}");
+        assert!(found[0].contains(&(s.rules.len() - 1)));
+        assert!(!found[0].contains(&free), "{more:?}");
+        // Without what is named, the rest can be true.
+        let mut rest = s.clone();
+        let mut index = 0..;
+        rest.rules
+            .retain(|_| !found[0].contains(&index.next().unwrap()));
+        solved(&rest);
+    }
+}
+
+#[test]
 fn lengths_that_do_not_reach_are_a_conflict() {
     let s = sketch(
         &[(0.0, 0.0), (30.0, 0.0), (30.0, 40.0)],

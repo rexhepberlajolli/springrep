@@ -181,7 +181,7 @@ impl Rule {
 pub enum Outcome {
     Solved(Solved),
     /// Not every rule can be true near where the sketch is. Each list is rules that cannot be true
-    /// together, though they can without any one of them.
+    /// together, though they can without any one of them. In a large sketch there can be more in it.
     Conflicting(Vec<Vec<usize>>),
 }
 
