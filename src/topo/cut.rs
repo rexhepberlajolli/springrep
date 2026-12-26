@@ -332,13 +332,14 @@ impl Brep {
         (m, rest)
     }
 
-    /// Face `f`, of one loop, cut in two along a new edge on `curve` over `range` from vertex `a`
-    /// at `range.0` to vertex `b` at `range.1`, both on its loop. The face keeps its loop from `a`
-    /// to `b` and the new edge back from `b` to `a`, with pcurve `kept` on the new edge; a new face
-    /// on the same surface, the same way out and with the same names, in the same shell after
-    /// it, takes the loop on from `b` to `a` and the new edge from `a` to `b`, with pcurve
-    /// `taken`. Returns the new face, or `None` where `f` has more than one loop or `a` and `b` do
-    /// not both start coedges of it.
+    /// Face `f` cut in two along a new edge on `curve` over `range` from vertex `a` at `range.0` to
+    /// vertex `b` at `range.1`, both on one of its loops. The face keeps that loop from `a` to `b`
+    /// and the new edge back from `b` to `a`, with pcurve `kept` on the new edge; a new face on the
+    /// same surface, the same way out and with the same names, in the same shell after it, takes
+    /// the loop on from `b` to `a` and the new edge from `a` to `b`, with pcurve `taken`. Every
+    /// other loop stays with `f`, for the caller to give to the face it lies in
+    /// ([`Brep::share_loops`]). Returns the new face, or `None` where no loop has coedges that
+    /// start at `a` and at `b`.
     pub(crate) fn split_face(
         &mut self,
         f: FaceId,
@@ -347,10 +348,13 @@ impl Brep {
         (kept, taken): (PCurve, PCurve),
     ) -> Option<FaceId> {
         let face = self.faces[f.index()].clone();
-        let [lp] = face.loops[..] else { return None };
+        let from = |lp: LoopId, v: VertexId| {
+            let mut coedges = self.lp(lp).coedges.iter();
+            coedges.position(|&c| self.coedge_start(c) == v)
+        };
+        let mut loops = face.loops.iter();
+        let (lp, i, j) = loops.find_map(|&lp| Some((lp, from(lp, a)?, from(lp, b)?)))?;
         let coedges = self.loops[lp.index()].coedges.clone();
-        let from = |v: VertexId| coedges.iter().position(|&c| self.coedge_start(c) == v);
-        let (i, j) = (from(a)?, from(b)?);
         if i == j {
             return None;
         }
@@ -398,6 +402,22 @@ impl Brep {
         self.memos.0[f.index()] = Arc::default();
         self.memos.0[g.index()] = Arc::default();
         Some(g)
+    }
+
+    /// Gives two faces on one surface these loops, for each the outer one first.
+    pub(crate) fn share_loops(
+        &mut self,
+        (f, own): (FaceId, Vec<LoopId>),
+        (g, rest): (FaceId, Vec<LoopId>),
+    ) {
+        self.changed();
+        for (face, loops) in [(f, own), (g, rest)] {
+            for lp in &loops {
+                self.loops[lp.index()].face = face;
+            }
+            self.faces[face.index()].loops = loops;
+            self.memos.0[face.index()] = Arc::default();
+        }
     }
 }
 

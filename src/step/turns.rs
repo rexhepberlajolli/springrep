@@ -262,6 +262,9 @@ fn apply(b: &mut Brep, f: FaceId, cut: &Cut) -> Option<FaceId> {
     let Surface::Nurbs(n) = b.face(f).surface.clone() else {
         return None;
     };
+    if b.face(f).loops.len() != 1 {
+        return None;
+    }
     let [(e1, t1, w1), (e2, t2, w2)] = cut.crossings;
     let (m1, _) = b.split_edge(e1, t1);
     let (m2, _) = b.split_edge(e2, t2);

@@ -38,6 +38,7 @@ mod prolate;
 mod pull;
 mod rounded;
 mod smooth;
+mod split;
 pub(crate) mod tweak;
 pub(crate) mod twins;
 
@@ -48,6 +49,7 @@ pub use parted::draft_parted;
 pub use pull::pull_faces;
 pub use rounded::shell_rounded;
 pub use smooth::{offset_smooth, smooth_faces};
+pub use split::split_face;
 pub use tweak::{draft, draft_faces, move_faces, move_faces_by, offset_faces};
 
 fn named(segment: Segment, name: &str) -> NamedSegment {

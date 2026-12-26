@@ -8,7 +8,7 @@ use super::{smooth, tweak};
 use crate::{
     Result,
     ctx::{Ctx, Stage},
-    topo::{Brep, FaceId},
+    topo::{Brep, EdgeId, FaceId},
 };
 
 /// [`crate::edit::offset`], under `ctx`.
@@ -48,6 +48,19 @@ pub fn offset_smooth(ctx: &Ctx, b: &Brep, faces: &[FaceId], distance: f64) -> Re
     ctx.enter(Stage::Offsetting, None);
     let inner = ctx.clone_without_progress();
     ctx.finish(smooth::offset_smooth_in(&inner, b, faces, distance))
+}
+
+/// [`crate::edit::split_face`], under `ctx`.
+pub fn split_face(
+    ctx: &Ctx,
+    b: &Brep,
+    f: FaceId,
+    from: (EdgeId, f64),
+    to: (EdgeId, f64),
+    feature: &str,
+) -> Result<(Brep, [FaceId; 2])> {
+    ctx.poll()?;
+    ctx.finish(super::split::split_face_in(ctx, b, f, (from, to), feature))
 }
 
 /// [`crate::edit::thicken`], under `ctx`.

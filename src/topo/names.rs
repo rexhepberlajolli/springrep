@@ -27,6 +27,11 @@ impl FaceName {
     /// The faces of the cavity a shell makes.
     pub const INNER: &'static str = "inner";
 
+    /// The parts of a face that was split along a line, to the left and to the right of it. The part
+    /// keeps the names of the face beside this one.
+    pub const LEFT_PART: &'static str = "left_part";
+    pub const RIGHT_PART: &'static str = "right_part";
+
     pub fn new(feature: impl Into<String>, face: impl Into<String>) -> FaceName {
         FaceName {
             feature: feature.into(),
