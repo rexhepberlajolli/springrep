@@ -2889,7 +2889,26 @@ pub(super) fn solid(ctx: &Ctx, geo: &mut Geometry, id: u64, strict: bool) -> Res
     let uncertainty = rd.geo.uncertainty();
     let ours = rd.geo.file.originating_system() == Some(WRITER);
     let raw = without_split(rd.raw, &rd.splits);
-    let read = |raw: Raw| built(ctx, raw, uncertainty, ours, strict);
+    let read = |raw: Raw| {
+        if strict {
+            return built(ctx, raw, uncertainty, ours, strict);
+        }
+        // Some exporters mirror a part and leave a face's `same_sense` as it was, against the
+        // face's own bound. The bound agrees with the faces round it, so the flag is turned, and
+        // the solid is kept only where it then passes every check.
+        let mut raw = raw;
+        let mut turned = HashSet::default();
+        loop {
+            let result = built(ctx, raw.clone(), uncertainty, ours, strict);
+            let Err(error) = &result else { return result };
+            match misflagged_face(&error.to_string()) {
+                Some(f) if f < raw.faces.len() && turned.len() < 16 && turned.insert(f) => {
+                    raw.faces[f].reversed = !raw.faces[f].reversed;
+                }
+                _ => return result,
+            }
+        }
+    };
     let first = |healed: Option<heal::Healed>| healed.map(|h| (0, h)).into_iter().collect();
     if raw.shells.len() == 1 {
         return read(raw)
@@ -2935,6 +2954,12 @@ pub(super) fn solid(ctx: &Ctx, geo: &mut Geometry, id: u64, strict: bool) -> Res
         named.join(", "),
         if outside.len() == 1 { "s" } else { "" },
     )))
+}
+
+/// The face a check says lies on the wrong side of its own bound, if that is what it says.
+fn misflagged_face(message: &str) -> Option<usize> {
+    let (before, _) = message.split_once(" loop 0 runs the wrong way")?;
+    before.rsplit_once("face ")?.1.parse().ok()
 }
 
 /// The part of `raw` bounded by its shells `keep`, in that order, with its own copies of the
