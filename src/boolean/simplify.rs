@@ -7,6 +7,8 @@ use crate::hash::HashMap;
 use std::collections::BTreeSet;
 
 use crate::{
+    ctx::Ctx,
+    error::Result,
     geom::Curve,
     math::Point3,
     tol,
@@ -19,12 +21,23 @@ use crate::{
 pub(crate) fn merge_edges(b: Brep) -> Brep {
     let mut b = b;
     for _ in 0..64 {
-        match merge_once(&b) {
+        match merge_once(&b, false) {
             Some(next) => b = next,
             None => break,
         }
     }
     b
+}
+
+/// [`merge_edges`], merging also straight edges that run against each other: both into the vertex
+/// or both out of it.
+pub(crate) fn merge_edges_either_way(ctx: &Ctx, b: Brep) -> Result<Brep> {
+    let mut b = b;
+    while let Some(next) = merge_once(&b, true) {
+        ctx.poll()?;
+        b = next;
+    }
+    Ok(b)
 }
 
 /// The parameter on `c` of `p`, for the curves merging continues: a line's or a circle's.
@@ -57,7 +70,7 @@ fn continues(a: &Curve, b: &Curve) -> bool {
     }
 }
 
-fn merge_once(b: &Brep) -> Option<Brep> {
+fn merge_once(b: &Brep, either_way: bool) -> Option<Brep> {
     crate::ctx::tally(150 * b.coedge_ids().count() as u64);
     let (tol_vs, tol_es) = b.tolerant();
     let tolerant_v: BTreeSet<VertexId> = tol_vs.iter().map(|x| x.0).collect();
@@ -82,7 +95,7 @@ fn merge_once(b: &Brep) -> Option<Brep> {
     // The first redundant vertex: its two edges, `first` running into it and `second` out of it.
     let mut vertices: Vec<&VertexId> = at.keys().collect();
     vertices.sort();
-    let (v, first, second) = vertices.into_iter().find_map(|&v| {
+    let (v, first, second, is_against) = vertices.into_iter().find_map(|&v| {
         let es = &at[&v];
         let [e1, e2] = es[..] else {
             return None;
@@ -107,15 +120,21 @@ fn merge_once(b: &Brep) -> Option<Brep> {
             return None;
         }
         // Orient: e1 must end at v and e2 start there, along one parameter.
-        let (first, second) = if x1.end == v && x2.start == v {
-            (e1, e2)
+        if x1.end == v && x2.start == v {
+            Some((v, e1, e2, false))
         } else if x2.end == v && x1.start == v {
-            (e2, e1)
+            Some((v, e2, e1, false))
+        } else if either_way && matches!((c1, c2), (Curve::Line(_), Curve::Line(_))) {
+            Some((v, e1, e2, true))
         } else {
-            return None;
-        };
-        Some((v, first, second))
+            None
+        }
     })?;
+    if is_against {
+        let mut turned = b.clone();
+        turned.turn_line(second);
+        return merge_once(&turned, false);
+    }
 
     // A spline pcurve holds parameters over its own edge's range alone.
     if b.coedge_ids().any(|c| {

@@ -46,7 +46,7 @@ pub use affine::{Affine, affine};
 use between::{Pairing, between};
 pub use delete::delete_faces;
 pub use parted::draft_parted;
-pub use pull::pull_faces;
+pub use pull::{join_edges, pull_faces};
 pub use rounded::shell_rounded;
 pub use smooth::{offset_smooth, smooth_faces};
 pub use split::split_face;

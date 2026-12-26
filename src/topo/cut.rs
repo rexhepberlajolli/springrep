@@ -2,10 +2,10 @@
 
 use std::{collections::BTreeSet, sync::Arc};
 
-use super::{Brep, Coedge, CoedgeId, EdgeId, FaceId, Loop, LoopId, PCurve, VertexId};
+use super::{Brep, Coedge, CoedgeId, Edge, EdgeId, FaceId, Loop, LoopId, PCurve, VertexId};
 use crate::{
     check,
-    geom::Curve,
+    geom::{Curve, Line},
     hash::HashSet,
     math::{Frame, Transform, Vec2},
     tol,
@@ -330,6 +330,41 @@ impl Brep {
             self.set_vertex_tolerance(m, tolerance);
         }
         (m, rest)
+    }
+
+    /// Straight edge `e` run the other way: the same stretch of its line, from its end to its start.
+    /// Its coedges stay where they are and go the way they went. Any other edge stays as it is.
+    pub(crate) fn turn_line(&mut self, e: EdgeId) {
+        let edge = &self.edges[e.index()];
+        let Some(Curve::Line(line)) = &edge.curve else {
+            return;
+        };
+        let uses = self.uses[e.index()].clone();
+        let is_fitted = |c: &CoedgeId| matches!(self.coedge(*c).pcurve, PCurve::Spline { .. });
+        if uses.iter().any(is_fitted) {
+            return;
+        }
+        let turned = Edge {
+            curve: Some(Curve::Line(Line {
+                origin: line.origin,
+                dir: -line.dir,
+            })),
+            range: (-edge.range.1, -edge.range.0),
+            start: edge.end,
+            end: edge.start,
+        };
+        self.changed();
+        self.edges[e.index()] = turned;
+        for c in uses {
+            let co = &mut self.coedges[c.index()];
+            co.reversed = !co.reversed;
+            // A projected one starts where it did.
+            if let PCurve::Affine { dir, .. } = &mut co.pcurve {
+                *dir = -*dir;
+            }
+            let f = self.coedge_face(c);
+            self.memos.0[f.index()] = Arc::default();
+        }
     }
 
     /// Face `f` cut in two along a new edge on `curve` over `range` from vertex `a` at `range.0` to

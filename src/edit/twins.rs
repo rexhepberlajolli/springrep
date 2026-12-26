@@ -7,6 +7,7 @@ pub use super::delete::twins::delete_faces;
 use super::{smooth, tweak};
 use crate::{
     Result,
+    boolean::simplify::merge_edges_either_way,
     ctx::{Ctx, Stage},
     topo::{Brep, EdgeId, FaceId},
 };
@@ -92,4 +93,10 @@ pub fn pull_faces(
         distance,
         feature,
     ))
+}
+
+/// [`crate::edit::join_edges`], under `ctx`.
+pub fn join_edges(ctx: &Ctx, b: &Brep) -> Result<Brep> {
+    ctx.poll()?;
+    ctx.finish(merge_edges_either_way(ctx, b.clone()))
 }

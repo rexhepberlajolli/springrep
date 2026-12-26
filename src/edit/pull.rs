@@ -19,8 +19,17 @@ use crate::{
 /// apart from or comes to lie level with. The wall over an edge goes on in the face beside it where
 /// the two are flush. Elsewhere it is a new face, `<feature>.wall_<i>` over edge `i` of `s`. Over
 /// the pieces of one edge that the splits of the face beside it made, it is one, over the first.
+///
+/// A straight edge that goes on in what is added can be two edges there, one after the other.
+/// [`join_edges`] makes one of them.
 pub fn pull_faces(s: &Brep, faces: &[FaceId], distance: f64, feature: &str) -> Result<Brep> {
     super::twins::pull_faces(&Ctx::NONE, s, faces, distance, feature)
+}
+
+/// `b` with straight edges that go on in each other between the same two faces, and that no other
+/// edge meets there, joined to one. Its faces, their names and its solids stay as they are.
+pub fn join_edges(b: &Brep) -> Result<Brep> {
+    super::twins::join_edges(&Ctx::NONE, b)
 }
 
 pub(super) fn pull_faces_in(

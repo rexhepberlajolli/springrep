@@ -7,7 +7,7 @@ use springrep::{
     blend::{chamfer_edges, chamfer_vertices, fillet_edges},
     boolean::difference,
     check,
-    edit::pull_faces,
+    edit::{join_edges, pull_faces},
     geom::BSpline,
     math::{Frame, Point3, Vec2, Vec3},
     measure::{edge_at, face_area, face_at, face_centroid, volume},
@@ -111,6 +111,47 @@ fn a_whole_side_of_a_box_moves_and_the_box_keeps_its_faces() {
             assert!((off.norm() - d.abs()).abs() < 1e-9, "{off:?}");
         }
     }
+}
+
+#[test]
+fn an_edge_that_goes_on_in_what_was_added_is_joined_to_one() {
+    let sides = [
+        TOP,
+        at(50.0, 40.0, 0.0),
+        RIGHT,
+        at(0.0, 40.0, 30.0),
+        at(50.0, 0.0, 30.0),
+        at(50.0, 80.0, 30.0),
+    ];
+    let long = |b: &Brep| {
+        let edges = b.edge_ids().map(|e| b.edge(e).range);
+        let mut long: Vec<_> = edges.map(|(from, to)| (to - from).round() as i64).collect();
+        long.sort_unstable();
+        long
+    };
+    let grown = |x: f64, y: f64, z: f64| {
+        let all = boxed(at(0.0, 0.0, 0.0), at(100.0 + x, 80.0 + y, UP + z), "b");
+        long(&all)
+    };
+    let joined = |b: &Brep, places: &[Point3], distance: f64| {
+        let pulled = pull(b, places, distance);
+        let out = join_edges(&pulled).unwrap();
+        assert!(check::check(&out).is_empty());
+        assert_eq!(names(&out), names(&pulled));
+        assert!((volume(&out) - volume(&pulled)).abs() < 1e-6);
+        out
+    };
+    let b = cube();
+    let (up, along, deep) = ([0.0, 0.0, 7.0], [7.0, 0.0, 0.0], [0.0, 7.0, 0.0]);
+    for (place, [x, y, z]) in sides.iter().zip([up, up, along, along, deep, deep]) {
+        let out = joined(&b, &[*place], 7.0);
+        assert_eq!(long(&out), grown(x, y, z), "{place:?}");
+    }
+    // At both of its ends at once, and once more.
+    let out = joined(&b, &sides[2..4], 7.0);
+    assert_eq!(long(&out), grown(14.0, 0.0, 0.0));
+    let out = joined(&out, &[at(107.0, 40.0, 30.0)], 5.0);
+    assert_eq!(long(&out), grown(19.0, 0.0, 0.0));
 }
 
 #[test]
