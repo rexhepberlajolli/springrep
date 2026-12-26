@@ -279,3 +279,29 @@ fn a_round_of_the_crease_of_two_smaller_rounds_itself_is_past_its_limit() {
     }
     assert_eq!(refused_as_past(&b, crease, 0.1 * R), None);
 }
+
+#[test]
+fn a_round_of_the_corners_of_a_triangle_larger_than_what_fits_in_it_is_refused() {
+    // The largest circle in it is 30, and the walls beside each one meet behind it, not over it.
+    let corner = |k: u32| {
+        let (y, x) = (f64::from(k) * 2.0 * FRAC_PI_3).sin_cos();
+        Vec2::new(60.0 * x, 60.0 * y)
+    };
+    let side = |k| Segment::Line {
+        a: corner(k),
+        b: corner(k + 1),
+    };
+    let segments = (0..3).map(|k| NamedSegment::new(side(k), format!("w{k}")));
+    let round = ProfileLoop {
+        segments: segments.collect(),
+    };
+    let profile = Profile { loops: vec![round] };
+    let body = extrude(&profile, &at([0.0; 3]), 18.0, "t").unwrap();
+    let up = |k| Vec3::new(corner(k).x, corner(k).y, 9.0);
+    let edges = [0, 1, 2].map(|k| edge_at(&body, up(k)).unwrap().0);
+    assert!(check(&fillet_edges(&body, &edges, 29.0, "f").unwrap()).is_empty());
+    for r in [31.0, 45.0, 100.0] {
+        assert!(fillet_edges(&body, &edges, r, "f").is_err(), "{r}");
+        assert!(fillet_edges(&body, &edges[1..], r, "f").is_err(), "{r}");
+    }
+}

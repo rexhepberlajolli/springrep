@@ -378,7 +378,7 @@ fn on_face<'a>(
     let skip = Skip {
         given: edges,
         on_face: true,
-        first: None,
+        ..Skip::default()
     };
     Ok((named_apart(body), names, skip))
 }
@@ -747,7 +747,13 @@ struct Skip<'a> {
     on_face: bool,
     /// For the picks after a cut, the first pick and the solid it was made in.
     first: Option<(&'a Brep, &'a [Picked])>,
+    /// How many times a blend was begun within another one.
+    nested: u32,
 }
+
+/// Past this many blends within each other they take nothing away any more. Each needs about 13 kB
+/// of the stack.
+const MOST_NESTED: u32 = 64;
 
 impl Skip<'_> {
     /// Which original edge `e` comes from. A cut can shorten one end and extend the other over
@@ -1650,6 +1656,15 @@ fn blend_picked(
     feature: &str,
     spines: &[Spine],
 ) -> Result<Brep> {
+    if skip.nested >= MOST_NESTED {
+        return Err(Error::Unsupported(format!(
+            "a blend in more than {MOST_NESTED} steps, each on what the one before it left"
+        )));
+    }
+    let skip = &Skip {
+        nested: skip.nested + 1,
+        ..*skip
+    };
     let kink = kinked_corner(body, &picked);
     blend_settled(
         ctx, body, pairs, skip, picked, kind, feature, false, spines, true,
@@ -6400,8 +6415,9 @@ fn unfit_between(body: &Brep, picked: &[Picked], o: &Overlap, radius: f64) -> Op
 
 /// Where two fillets' strips overlap on a planar strip between them, the faces beyond, if the
 /// round goes there instead: the strip a plane bounded by the two edges and two others, the faces
-/// past the edges planes. A ball too large for the strip rolls on those faces and the strip goes,
-/// as if it had never been cut.
+/// past the edges planes that meet over it. Two that lean the other way, as two sides of a triangle
+/// do over its third, meet behind it, where a round leaves the strip as it is. A ball too large for
+/// the strip rolls on those faces and the strip goes, as if it had never been cut.
 fn swallowed_strip(body: &Brep, picked: &[Picked], o: &Overlap) -> Option<(FaceId, FaceId)> {
     let [i, j] = o.edges;
     let [k, l] = o.sides;
@@ -6410,7 +6426,10 @@ fn swallowed_strip(body: &Brep, picked: &[Picked], o: &Overlap) -> Option<(FaceI
     let plane = |f: FaceId| matches!(body.face(f).surface, Surface::Plane(_));
     let loops = &body.face(strip).loops;
     let bounded = loops.len() == 1 && body.lp(loops[0]).coedges.len() == 4;
-    (a != b && plane(a) && plane(b) && plane(strip) && bounded).then_some((a, b))
+    let on = body.vertex(body.edge(picked[i].edge).start).point;
+    let [over, one, other] = [strip, a, b].map(|f| outward(body, f, on));
+    let meet_over = over.dot(one + other) > tol::ANGULAR;
+    (a != b && plane(a) && plane(b) && plane(strip) && bounded && meet_over).then_some((a, b))
 }
 
 fn face_label(body: &Brep, f: FaceId) -> String {
