@@ -535,17 +535,8 @@ impl BSpline {
             .collect();
         crate::ctx::tally(10 * pieces.len() as u64);
         let dist = |t: f64| flat(self.eval(t) - p).norm();
-        let search = |lo: f64, hi: f64| {
-            let n = 8;
-            let mut seed = (f64::INFINITY, lo);
-            for i in 0..=n {
-                let t = lo + (hi - lo) * i as f64 / n as f64;
-                let d = dist(t);
-                if d < seed.0 {
-                    seed = (d, t);
-                }
-            }
-            let mut t = seed.1;
+        let refined = |from: (f64, f64), lo: f64, hi: f64| {
+            let mut t = from.1;
             for _ in 0..50 {
                 let [c, d1, d2] = self.eval_ders(t, 2);
                 let (r, d1, d2) = (flat(c - p), flat(d1), flat(d2));
@@ -562,7 +553,50 @@ impl BSpline {
                 }
             }
             let d = dist(t);
-            if d <= seed.0 { (d, t) } else { seed }
+            if d <= from.0 { (d, t) } else { from }
+        };
+        let samples = 8;
+        let at = |lo: f64, hi: f64, i: usize| lo + (hi - lo) * i as f64 / samples as f64;
+        let search = |lo: f64, hi: f64| {
+            let mut seed = (f64::INFINITY, lo);
+            for i in 0..=samples {
+                let t = at(lo, hi, i);
+                let d = dist(t);
+                if d < seed.0 {
+                    seed = (d, t);
+                }
+            }
+            refined(seed, lo, hi)
+        };
+        // Where a piece turns back beside itself, the nearest sample can lie on the arm that does
+        // not come nearest, and a point of the curve would be found a whole arm away. So each
+        // stretch that may come a quarter nearer than the best is halved until it is clear of that:
+        // it lies as near its tangent at its middle as its bend, largest at an end, lets it.
+        let missed = |mut best: (f64, f64), lo: f64, hi: f64| {
+            let bend = |t: f64| flat(self.eval_ders(t, 2)[2]).norm();
+            let bend = bend(lo).max(bend(hi));
+            let mut open: Vec<_> = (0..samples)
+                .map(|i| (at(lo, hi, i), at(lo, hi, i + 1)))
+                .collect();
+            while let Some((a, b)) = open.pop()
+                && best.0 > tol::LINEAR
+            {
+                let (t, half) = (0.5 * (a + b), 0.5 * (b - a));
+                let [c, d1, _] = self.eval_ders(t, 1);
+                let (r, d1) = (flat(p - c), flat(d1));
+                let s = (r.dot(d1) / d1.norm2().max(1e-300)).clamp(-half, half);
+                if (r - d1 * s).norm() - 0.5 * bend * half * half >= 0.75 * best.0 {
+                    continue;
+                }
+                let found = refined((r.norm(), t), lo, hi);
+                if found.0 < best.0 {
+                    best = found;
+                }
+                if a < t && t < b {
+                    open.extend([(a, t), (t, b)]);
+                }
+            }
+            best
         };
         // The search stops at the first piece whose gap passes the best distance, and the piece of
         // least gap comes first, so no piece whose gap passes that piece's distance is reached.
@@ -582,6 +616,7 @@ impl BSpline {
             if found.0 < best.0 {
                 best = found;
             }
+            best = missed(best, lo, hi);
         }
         best.1
     }
@@ -1489,6 +1524,21 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_point_of_a_curve_that_turns_back_beside_itself_is_found_on_its_own_arm() {
+        // A thin leaf, whose tip turns round within a tenth of a millimetre.
+        let ctrl = [[0.0, 0.0], [300.0, -100.0], [1000.0, 0.0], [500.0, -60.0]];
+        let ctrl = ctrl.iter().cycle().take(7);
+        let ctrl = ctrl.map(|[x, y]| Vec3::new(*x, *y, 0.0)).collect();
+        let s = BSpline::periodic_cubic((-3..=7).map(f64::from).collect(), ctrl).unwrap();
+        for i in 0..4000 {
+            let t = i as f64 / 1000.0;
+            let p = s.eval(t);
+            let found = s.nearest(p + Vec3::Z, Some(Vec3::Z), 0.0, 4.0);
+            assert!(s.eval(found).dist(p) <= tol::LINEAR, "{t} {found}");
         }
     }
 
