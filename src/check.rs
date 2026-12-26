@@ -21,7 +21,7 @@ use crate::{
         face_domain,
     },
     ctx::Ctx,
-    geom::{Curve, NurbsSurface, Surface, distance_to, plane_crossings, side_leaving},
+    geom::{Bezier, Curve, NurbsSurface, Surface, distance_to, plane_crossings, side_leaving},
     math::{Aabb, Point3, Vec2, Vec3},
     measure,
     mesh::bvh::Bvh,
@@ -3199,6 +3199,187 @@ fn apart_along(c: &Curve, (t0, t1): (f64, f64), bb: &Aabb, n: &NurbsSurface, d: 
             .all(|t| d.dot(c.eval(t)) - tol::LINEAR > high)
 }
 
+/// Whether a plane passes between the convex hulls of `a` and `b` with more than `gap` between
+/// them. `facing`, a direction square to one of them, is tried first; then the direction from one
+/// to the other, refined towards their nearest points (Gilbert's algorithm). Any direction that
+/// parts them proves it; `false` only says none was found.
+fn hulls_apart(a: &[Point3], b: &[Point3], facing: Vec3, gap: f64) -> bool {
+    let (Some(&p), Some(&q)) = (a.first(), b.first()) else {
+        return true;
+    };
+    // The point of `a` least along `d`, less the point of `b` most along it.
+    let least = |d: Vec3| {
+        let (mut lo, mut hi) = ((d.dot(p), p), (d.dot(q), q));
+        for &x in a {
+            let k = d.dot(x);
+            if k < lo.0 {
+                lo = (k, x);
+            }
+        }
+        for &x in b {
+            let k = d.dot(x);
+            if k > hi.0 {
+                hi = (k, x);
+            }
+        }
+        (lo.0 - hi.0, lo.1 - hi.1)
+    };
+    if let Some(d) = facing.unit()
+        && (least(d).0 > gap || least(-d).0 > gap)
+    {
+        return true;
+    }
+    let mean = |s: &[Point3]| s.iter().fold(Vec3::ZERO, |m, &x| m + x) * (1.0 / s.len() as f64);
+    let mut v = mean(a) - mean(b);
+    for _ in 0..HULL_STEPS {
+        let Some(d) = v.unit() else {
+            return false;
+        };
+        let (clear, w) = least(d);
+        if clear > gap {
+            return true;
+        }
+        let step = w - v;
+        let along = -v.dot(step) / step.dot(step);
+        // Not a number where the hulls' nearest points are already found.
+        if !(along > 1e-9) || v.norm() <= gap {
+            return false;
+        }
+        v = v + step * along.min(1.0);
+    }
+    false
+}
+
+/// Directions [`hulls_apart`] refines before it gives a pair up to the full search.
+const HULL_STEPS: usize = 12;
+
+/// Whether the stretch `range` of `curve` is proved farther than `gap` from every point of `n`:
+/// each piece of the curve is parted by a plane from each Bézier patch near it, or their halves
+/// are. Two walls of a solid that face each other are settled here without a projection. With
+/// `used`, only the surface over that box of parameters counts: a side's surface may run on past
+/// its face, and through the next one.
+fn clearly_apart(
+    curve: &Curve,
+    (t0, t1): (f64, f64),
+    n: &NurbsSurface,
+    used: Option<(Vec2, Vec2)>,
+    gap: f64,
+) -> bool {
+    let point = |p: Point3, w: f64| [p.x * w, p.y * w, p.z * w, w];
+    let piece = |a: f64, z: f64, net: Vec<[f64; 4]>| {
+        Bezier::from_net(Vec2::new(a, 0.0), Vec2::new(z, 0.0), net.len(), 1, net)
+    };
+    let pieces = match curve {
+        Curve::Line(_) => {
+            vec![piece(
+                t0,
+                t1,
+                [t0, t1].map(|t| point(curve.eval(t), 1.0)).to_vec(),
+            )]
+        }
+        Curve::Circle(c) => {
+            let count = ((t1 - t0) / std::f64::consts::FRAC_PI_2).ceil().max(1.0) as usize;
+            let step = (t1 - t0) / count as f64;
+            let half = (0.5 * step).cos();
+            let arc = |k: usize| {
+                let (a, o) = (t0 + step * k as f64, c.frame.origin);
+                let apex = o + (curve.eval(a + 0.5 * step) - o) * (1.0 / half);
+                let ends = [a, a + step].map(|t| point(curve.eval(t), 1.0));
+                piece(a, a + step, vec![ends[0], point(apex, half), ends[1]])
+            };
+            (0..count).map(arc).collect()
+        }
+        Curve::Nurbs(c) => match c.span_beziers(t0, t1) {
+            Some(spans) => spans,
+            None => return false,
+        },
+        _ => return false,
+    };
+    let (patches, tree) = (n.beziers(), n.bezier_tree());
+    if !patches
+        .iter()
+        .all(|b| b.points().iter().all(|q| q[3] > 0.0))
+    {
+        return false;
+    }
+    let mut near = Vec::new();
+    let mut left = APART_TESTS;
+    pieces.iter().all(|piece| {
+        let pad = Vec3::new(gap, gap, gap);
+        let mut bb = piece.bbox();
+        (bb.min, bb.max) = (bb.min - pad, bb.max + pad);
+        tree.query(&bb, &mut near);
+        near.iter()
+            .all(|&k| patches_apart(piece, &patches[k], used, gap, &mut left))
+    })
+}
+
+/// The box of parameters `dom` takes up of `n`, grown by a quarter of its size each way: its
+/// outline is sampled, and between samples it may bulge. `None` where the outline leaves the
+/// surface's own domain, as on a closed surface it may by a period.
+fn used_box(dom: &Domain, n: &NurbsSurface) -> Option<(Vec2, Vec2)> {
+    let ((u0, u1), (v0, v1)) = n.domain();
+    let slack = Vec2::new(u1 - u0, v1 - v0) * 1e-9;
+    let inside = dom.lo.x >= u0 - slack.x
+        && dom.hi.x <= u1 + slack.x
+        && dom.lo.y >= v0 - slack.y
+        && dom.hi.y <= v1 + slack.y;
+    let grown = (dom.hi - dom.lo) * 0.25;
+    inside.then(|| (dom.lo - grown, dom.hi + grown))
+}
+
+/// Pairs of pieces [`clearly_apart`] tries before it leaves an edge and a face to the full search:
+/// where the two do meet, halving never parts them.
+const APART_TESTS: usize = 1500;
+
+/// Whether `a` and `b` are parted by a plane with more than `gap` between them, or, the larger of
+/// the two halved, both halves are.
+/// A part of `b` outside `used` counts as parted.
+fn patches_apart(
+    a: &Bezier,
+    b: &Bezier,
+    used: Option<(Vec2, Vec2)>,
+    gap: f64,
+    left: &mut usize,
+) -> bool {
+    if used.is_some_and(|(lo, hi)| b.lo.x > hi.x || b.hi.x < lo.x || b.lo.y > hi.y || b.hi.y < lo.y)
+    {
+        return true;
+    }
+    if *left == 0 {
+        return false;
+    }
+    *left -= 1;
+    let (ba, bb) = (a.bbox(), b.bbox());
+    let axis = (ba.min - bb.max, bb.min - ba.max);
+    if [axis.0, axis.1]
+        .iter()
+        .any(|d| d.x > gap || d.y > gap || d.z > gap)
+    {
+        return true;
+    }
+    let hull = |z: &Bezier| -> Vec<Point3> {
+        let at = |q: &[f64; 4]| Vec3::new(q[0] / q[3], q[1] / q[3], q[2] / q[3]);
+        z.points().iter().map(at).collect()
+    };
+    let (ha, hb) = (hull(a), hull(b));
+    let (rows, cols) = b.shape();
+    let [c00, c01, c10, c11] = [0, cols - 1, (rows - 1) * cols, rows * cols - 1].map(|i| hb[i]);
+    if hulls_apart(&ha, &hb, (c11 - c00).cross(c10 - c01), gap) {
+        return true;
+    }
+    if ba.diagonal() > bb.diagonal() {
+        return a
+            .halves(true)
+            .iter()
+            .all(|a| patches_apart(a, b, used, gap, left));
+    }
+    let along_u = c10.dist(c00).max(c11.dist(c01)) >= c01.dist(c00).max(c11.dist(c10));
+    b.halves(along_u)
+        .iter()
+        .all(|b| patches_apart(a, b, used, gap, left))
+}
+
 /// Where edge `e` meets face `y`, whose box is `bound`, other than at the face's own vertices
 /// `own`: inside it or on its boundary. Near a shared vertex, a meeting the edge reaches without
 /// leaving the surface by more than the tolerance is that vertex, however far along it rounding put
@@ -3216,6 +3397,16 @@ fn edge_meets_face(
     let curve = edge.curve.as_ref()?;
     let whole = cache.edge_box(b, e)?;
     let s = &b.face(y).surface;
+    if let Surface::Nurbs(n) = s {
+        let gap = REACH * b.edge_tolerance(e).max(tol::LINEAR) + tol::LINEAR;
+        let dom = cache
+            .domains
+            .entry(y)
+            .or_insert_with(|| std::rc::Rc::new(face_domain(b, y)));
+        if clearly_apart(curve, edge.range, n, used_box(dom, n), gap) {
+            return None;
+        }
+    }
     let ends: Vec<(f64, Point3, f64)> = [(edge.range.0, edge.start), (edge.range.1, edge.end)]
         .into_iter()
         .filter(|(_, v)| own.contains(v))
@@ -6864,5 +7055,97 @@ mod tests {
             .unwrap();
             assert_eq!(crossing_sigs(&after), serial_plain);
         }
+    }
+}
+
+#[cfg(test)]
+mod apart_tests {
+    use super::{clearly_apart, hulls_apart};
+    use crate::{
+        geom::{Curve, Line, NurbsCurve, Surface},
+        loft::{Section, loft},
+        math::{Frame, Vec2, Vec3},
+        profile::Profile,
+    };
+
+    /// Two walls of a bent square tube are parted, and a line through a wall is never said to be.
+    #[test]
+    fn only_a_curve_clear_of_the_face_is_said_to_be() {
+        let at = |z: f64, x: f64| {
+            let frame = Frame::new(Vec3::new(x, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+            Section::new(Profile::rect(Vec2::ZERO, 10.0, 10.0), frame)
+        };
+        let b = loft(&[at(0.0, 0.0), at(20.0, 14.0), at(40.0, 0.0)], false, "t").unwrap();
+        let walls: Vec<_> = b
+            .face_ids()
+            .filter_map(|f| match &b.face(f).surface {
+                Surface::Nurbs(n) => Some((f, n)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(walls.len(), 4);
+        let mut clear = 0;
+        for (f, n) in &walls {
+            for e in b.edge_ids() {
+                let edge = b.edge(e);
+                let (Some(curve), (t0, t1)) = (edge.curve.as_ref(), edge.range) else {
+                    continue;
+                };
+                let nearest = (0..=400)
+                    .map(|k| {
+                        let p = curve.eval(t0 + (t1 - t0) * f64::from(k) / 400.0);
+                        super::gap(&b.face(*f).surface, p)
+                    })
+                    .fold(f64::INFINITY, f64::min);
+                let said = clearly_apart(curve, (t0, t1), n, None, 1e-6);
+                assert!(!said || nearest > 1e-6, "{e:?} {f:?} {nearest}");
+                assert_eq!(said, nearest > 1e-3, "{e:?} {f:?} {nearest}");
+                clear += usize::from(said);
+            }
+            let p = n.eval(0.37, 0.61);
+            let (line, len) =
+                Line::through(p - Vec3::new(3.0, 2.0, 1.0), p + Vec3::new(3.0, 2.0, 1.0)).unwrap();
+            assert!(!clearly_apart(
+                &Curve::Line(line),
+                (0.0, len),
+                n,
+                None,
+                1e-6
+            ));
+        }
+        assert!(clear > 0);
+    }
+
+    /// A span's Bézier form is the curve itself, weights and all.
+    #[test]
+    fn a_spans_bezier_ends_and_middle_lie_on_the_curve() {
+        let p = [(0., 0.), (1., 3.), (4., 5.), (6., 1.), (9., 2.), (11., 0.)];
+        let points = p.map(|(x, y)| Vec3::new(x, y, 0.3 * x * y)).to_vec();
+        let knots = vec![0., 0., 0., 0., 0.4, 0.7, 1., 1., 1., 1.];
+        let c = NurbsCurve::new(3, knots, points, Some(vec![1., 0.5, 2., 1., 0.8, 1.])).unwrap();
+        let spans = c.span_beziers(0.0, 1.0).unwrap();
+        assert_eq!(spans.len(), 3);
+        for s in &spans {
+            let [a, z] = s.halves(true);
+            let at = |q: [f64; 4]| Vec3::new(q[0] / q[3], q[1] / q[3], q[2] / q[3]);
+            for (t, q) in [
+                (s.lo.x, a.points()[0]),
+                (0.5 * (s.lo.x + s.hi.x), a.points()[3]),
+                (s.hi.x, z.points()[3]),
+            ] {
+                assert!(c.eval(t).dist(at(q)) < 1e-12);
+            }
+        }
+    }
+
+    #[test]
+    fn hulls_that_overlap_or_touch_are_not_apart() {
+        let square =
+            |z: f64| [(0., 0.), (1., 0.), (1., 1.), (0., 1.)].map(|(x, y)| Vec3::new(x, y, z));
+        assert!(hulls_apart(&square(0.0), &square(0.1), Vec3::Z, 1e-6));
+        assert!(!hulls_apart(&square(0.0), &square(0.1), Vec3::Z, 0.2));
+        assert!(!hulls_apart(&square(0.0), &square(0.0), Vec3::Z, 1e-6));
+        let through = [Vec3::new(0.5, 0.5, -1.0), Vec3::new(0.5, 0.5, 1.0)];
+        assert!(!hulls_apart(&through, &square(0.0), Vec3::X, 1e-6));
     }
 }

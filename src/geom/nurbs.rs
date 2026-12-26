@@ -1220,6 +1220,53 @@ impl NurbsCurve {
         out
     }
 
+    /// The Bézier form of each knot span that `t0..t1` runs into, as patches one control point
+    /// wide with the curve along u. `None` for a periodic curve or a weight that is not positive.
+    pub(crate) fn span_beziers(&self, t0: f64, t1: f64) -> Option<Vec<Bezier>> {
+        let positive = |w: &Vec<f64>| w.iter().all(|&w| w > 0.0);
+        if self.period.is_some() || !self.weights.as_ref().is_none_or(positive) {
+            return None;
+        }
+        let (p, knots) = (self.basis.degree, &self.basis.knots);
+        let spans = (p..self.ctrl.len())
+            .filter(|&i| knots[i] < knots[i + 1] && knots[i] <= t1 && knots[i + 1] >= t0);
+        Some(
+            spans
+                .map(|i| {
+                    let (lo, hi) = (knots[i], knots[i + 1]);
+                    // Control point `j` is the span's blossom at `lo` p − j times and `hi` j times.
+                    let net = (0..=p).map(|j| {
+                        let mut d: Vec<[f64; 4]> = (i - p..=i)
+                            .map(|k| {
+                                let w = self.weights.as_ref().map_or(1.0, |w| w[k]);
+                                let q = self.ctrl[k];
+                                [q.x * w, q.y * w, q.z * w, w]
+                            })
+                            .collect();
+                        for r in 1..=p {
+                            let t = if r <= j { hi } else { lo };
+                            for m in (r..=p).rev() {
+                                let k = i - p + m;
+                                let (a, b) = (knots[k], knots[k + p + 1 - r]);
+                                let x = (t - a) / (b - a);
+                                d[m] =
+                                    std::array::from_fn(|c| d[m - 1][c] * (1.0 - x) + d[m][c] * x);
+                            }
+                        }
+                        d[p]
+                    });
+                    Bezier::from_net(
+                        Vec2::new(lo, 0.0),
+                        Vec2::new(hi, 0.0),
+                        p + 1,
+                        1,
+                        net.collect(),
+                    )
+                })
+                .collect(),
+        )
+    }
+
     /// The tight box of the curve over [t0, t1]: its ends and every coordinate's extremes.
     pub(crate) fn bbox(&self, t0: f64, t1: f64) -> Aabb {
         let mut bb = Aabb::EMPTY;
