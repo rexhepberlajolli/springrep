@@ -6443,6 +6443,7 @@ fn face_label(body: &Brep, f: FaceId) -> String {
 
 /// The faces with a coedge at `v`.
 fn faces_at(body: &Brep, v: VertexId) -> BTreeSet<FaceId> {
+    crate::ctx::tally(body.coedge_ids().count() as u64 / 2);
     body.coedge_ids()
         .filter(|&c| body.coedge_start(c) == v)
         .map(|c| body.coedge_face(c))

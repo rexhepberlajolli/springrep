@@ -700,6 +700,7 @@ fn forward(nodes: Vec<Node>, closed: bool) -> Result<Vec<Node>> {
 fn span_distance(c: &BSpline, p: Point3, (lo, hi): (f64, f64), f: f64, first: [Point3; 3]) -> f64 {
     let mut t = lo + (hi - lo) * f;
     for k in 0..8 {
+        crate::ctx::tally(8);
         let [q, d1, d2] = if k == 0 { first } else { c.eval_ders(t, 2) };
         let r = q - p;
         let df = d1.norm2() + r.dot(d2);

@@ -227,6 +227,7 @@ pub(crate) type SparseRow = (usize, Vec<f64>);
 /// `O(n w²)` time and `O(n w)` memory for bandwidth `w`; `b` is as in [`solve_dense`].
 pub(crate) fn solve_banded(rows: Vec<SparseRow>, mut b: Vec<f64>, k: usize) -> Result<Vec<f64>> {
     let n = rows.len();
+    crate::ctx::tally(100 * n as u64);
     let singular = || Error::Numerical("singular linear system".into());
     let mut order: Vec<usize> = (0..n).collect();
     order.sort_by_key(|&r| rows[r].0);

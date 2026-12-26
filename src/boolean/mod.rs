@@ -2402,6 +2402,7 @@ impl<'a> Work<'a> {
     /// [`Work::edge_crossings`] crosses.
     fn edge_pairs(&self, left: &[usize], right: &[usize]) -> Vec<(usize, usize)> {
         let mut out = Vec::new();
+        crate::ctx::tally(2 * (left.len() * right.len()) as u64);
         for &ba in left {
             let a = &self.bases[ba];
             if a.curve.is_none() {
@@ -2592,6 +2593,7 @@ impl<'a> Work<'a> {
 
     /// Step 1c: every face pair's intersection curves, and coincident pairs.
     fn intersect_faces(&mut self) -> Result<()> {
+        crate::ctx::tally(2 * (self.face_of[0].len() * self.face_of[1].len()) as u64);
         let pairs: Vec<(usize, usize)> = self.face_of[0]
             .iter()
             .flat_map(|&fa| self.face_of[1].iter().map(move |&fb| (fa, fb)))
@@ -2627,6 +2629,7 @@ impl<'a> Work<'a> {
             region = padded(&region, 1e-3 * (ba.diagonal() + bb.diagonal()) + 1e-4);
             // Edges of one face lying on the other's surface: the faces' contact along each is that
             // edge.
+            crate::ctx::tally(5 * self.on_face.len() as u64);
             let on_edges: Vec<usize> = self
                 .on_face
                 .iter()

@@ -628,6 +628,30 @@ fn a_blend_stops_at_its_limit_of_work_and_counts_more_for_what_takes_longer() {
 }
 
 #[test]
+fn a_solid_of_many_faces_counts_all_that_is_done_to_pull_one_of_them() {
+    // What is held against what grows with the square of the sides, and takes the time.
+    let work = |sides: u32| {
+        let corner = |k: u32| {
+            let (y, x) = (f64::from(k) / f64::from(sides) * std::f64::consts::TAU).sin_cos();
+            Vec2::new(1000.0 * x, 1000.0 * y)
+        };
+        let side = |k| NamedSegment::line(corner(k), corner((k + 1) % sides), &format!("w{k}"));
+        let profile = Profile::outline((0..sides).map(side).collect());
+        let body = crate::sweep::extrude(&profile, &Frame::WORLD, 100.0, "e").unwrap();
+        let cap = body.face_ids().find(|&f| {
+            let names = &body.face(f).names;
+            names.iter().any(|name| name.face == "end")
+        });
+        let ctx = Ctx::with_limit(1 << 40);
+        let pull = || super::edit::pull_faces(&ctx, &body, &[cap.unwrap()], 10.0, "p");
+        ctx.counted(pull).unwrap().unwrap();
+        ctx.spent()
+    };
+    let (few, many) = (work(30), work(300));
+    assert!(many > 20 * few, "{few}, {many}");
+}
+
+#[test]
 fn a_sketch_canceled_at_any_poll_is_canceled_or_the_plain_sketch() {
     let length = |curve: usize, value: f64| Rule::Distance {
         a: Item::Curve(curve),

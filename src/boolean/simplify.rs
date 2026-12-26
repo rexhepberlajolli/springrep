@@ -58,6 +58,7 @@ fn continues(a: &Curve, b: &Curve) -> bool {
 }
 
 fn merge_once(b: &Brep) -> Option<Brep> {
+    crate::ctx::tally(150 * b.coedge_ids().count() as u64);
     let (tol_vs, tol_es) = b.tolerant();
     let tolerant_v: BTreeSet<VertexId> = tol_vs.iter().map(|x| x.0).collect();
     let tolerant_e: BTreeSet<EdgeId> = tol_es.iter().map(|x| x.0).collect();

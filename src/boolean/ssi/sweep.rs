@@ -101,6 +101,7 @@ fn node_snap(m: f64) -> i8 {
 /// The meeting point of `f` at `θ` on branch `sheet` (±1, or 0 for the middle), with `corr`
 /// subtracted from the squared half chord.
 fn at(f: &dyn Family, theta: f64, sheet: f64, corr: f64) -> Point3 {
+    crate::ctx::tally(10);
     let (mid, dir, h2) = f.chord(theta);
     if sheet == 0.0 {
         return mid;
